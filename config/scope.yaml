@@ -1,0 +1,35 @@
+# 采集范围：分类 / 频道 / 帖子 / 标签 四级，排除优先
+# 修改后重启生效（或执行 !reconcile）
+
+mode: denylist            # denylist=全采只排（推荐）| allowlist=只采白名单
+
+# 只采这些服务器；留空 = Bot 所在的所有服务器
+guilds: []
+
+include:
+  # 分类 ID（服务器里带下拉箭头的灰色分组）
+  categories: []
+  # 频道 ID：文本频道或论坛频道
+  channels: []
+  # 帖子 ID：只盯某一个帖
+  threads: []
+  # 论坛频道按标签过滤：频道ID: ["标签名", ...]
+  # tags:
+  #   1234567890123456789: ["教程", "避雷"]
+
+exclude:
+  # 例：闲聊区、语音区
+  categories: []
+  # 例：成人频道、bot 日志频道
+  channels: []
+  threads: []
+
+forum:
+  include_starter_message: true     # 必须：帖子正文就是首楼，不在评论流里
+  include_archived: true            # 回填时也扫归档帖
+
+backfill:
+  enabled: true
+  since_days: 90                    # 存量回填多少天
+
+reconcile_minutes: 10               # 增量对账频率（分钟）

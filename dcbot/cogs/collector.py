@@ -1,0 +1,289 @@
+"""采集：范围判定 + 事件落库 + 增量对账 + 存量回填。
+
+三层保障：
+  L1 事件流  —— on_message / on_thread_* 实时写入
+  L2 对账    —— 比对 thread.last_message_id，用 history(after=) 补缺口
+  L3 归档扫描 —— archived_threads() 分页，仅在手动 backfill 时执行
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+
+import discord
+from discord.ext import commands, tasks
+
+log = logging.getLogger(__name__)
+
+PAGE_PAUSE = 0.6          # 每 200 条让出一次速率配额
+MAX_THREAD_FETCH = 5000   # 单帖单次同步上限，防止暴走
+
+
+class Collector(commands.Cog):
+    def __init__(self, bot: commands.Bot) -> None:
+        self.bot = bot
+        self.cfg = bot.cfg
+        self.db = bot.db
+        self.scope = bot.cfg.scope
+        self._reconciler = self._build_reconciler()
+        self._reconciler.start()
+
+    def cog_unload(self) -> None:
+        self._reconciler.cancel()
+
+    # ------------------------------------------------------------- 范围判定
+    def allows(self, channel) -> bool:
+        """频道 / 帖子是否在采集范围内。"""
+        guild = getattr(channel, "guild", None)
+        is_thread = isinstance(channel, discord.Thread)
+        if is_thread:
+            parent = channel.parent
+            container_id = int(parent.id) if parent else int(channel.id)
+            category_id = int(parent.category_id) if parent and parent.category_id else None
+            tags = [t.name for t in getattr(channel, "applied_tags", [])]
+            thread_id: int | None = int(channel.id)
+        else:
+            container_id = int(channel.id)
+            category_id = int(channel.category_id) if getattr(channel, "category_id", None) else None
+            tags = []
+            thread_id = None
+
+        return self.scope.allows(
+            channel_id=container_id,
+            guild_id=int(guild.id) if guild else None,
+            parent_id=container_id if is_thread else None,
+            category_id=category_id,
+            thread_id=thread_id,
+            tags=tags,
+        )
+
+    # ---------------------------------------------------------------- 写入
+    def _meta(self, thread: discord.Thread) -> dict:
+        return {
+            "thread_id": str(thread.id),
+            "guild_id": str(thread.guild.id),
+            "parent_id": str(thread.parent_id),
+            "name": thread.name,
+            "owner_id": str(thread.owner_id) if thread.owner_id else None,
+            "created_ts": thread.created_at.timestamp() if thread.created_at else None,
+            "archived": bool(thread.archived),
+            "tags": [t.name for t in getattr(thread, "applied_tags", [])],
+            "message_count": getattr(thread, "message_count", None),
+            "last_msg_id": str(thread.last_message_id) if thread.last_message_id else None,
+            "last_activity_ts": time.time(),
+        }
+
+    def store_message(self, message: discord.Message) -> None:
+        ch = message.channel
+        is_thread = isinstance(ch, discord.Thread)
+        try:
+            if is_thread:
+                self.db.upsert_thread(**self._meta(ch))
+                container = int(ch.parent_id)
+                thread_id: str | None = str(ch.id)
+            else:
+                container = int(ch.id)
+                thread_id = None
+
+            self.db.add_message(
+                mid=str(message.id),
+                guild_id=str(message.guild.id),
+                channel_id=str(container),
+                thread_id=thread_id,
+                author_id=str(message.author.id),
+                author_name=str(message.author),
+                is_bot=bool(message.author.bot),
+                content=message.content or "",
+                created_ts=message.created_at.timestamp(),
+                attachments=[a.url for a in message.attachments],
+                reference_id=(
+                    str(message.reference.message_id)
+                    if message.reference and message.reference.message_id
+                    else None
+                ),
+                jump_url=message.jump_url,
+            )
+            if is_thread and message.id == ch.id:
+                self.db.set_starter(str(ch.id), message.content or "")
+        except Exception:                                  # noqa: BLE001
+            log.exception("写入消息失败 id=%s", message.id)
+
+    # ---------------------------------------------------------------- L1 事件
+    @commands.Cog.listener()
+    async def on_message(self, message: discord.Message) -> None:
+        if message.guild is None:
+            return
+        if not self.allows(message.channel):
+            return
+        self.store_message(message)
+
+    @commands.Cog.listener()
+    async def on_message_edit(self, before: discord.Message, after: discord.Message) -> None:
+        if after.guild is None or not after.content or after.content == before.content:
+            return
+        if not self.allows(after.channel):
+            return
+        self.db.edit_message(
+            str(after.id),
+            after.content,
+            after.edited_at.timestamp() if after.edited_at else 0.0,
+        )
+
+    @commands.Cog.listener()
+    async def on_message_delete(self, message: discord.Message) -> None:
+        if message.guild is None:
+            return
+        self.db.mark_deleted(str(message.id), time.time())
+
+    @commands.Cog.listener()
+    async def on_thread_create(self, thread: discord.Thread) -> None:
+        if not self.allows(thread):
+            return
+        self.db.upsert_thread(**self._meta(thread))
+        if self.scope.include_starter_message:
+            await self.ensure_starter(thread)
+
+    @commands.Cog.listener()
+    async def on_thread_update(self, before: discord.Thread, after: discord.Thread) -> None:
+        if not self.allows(after):
+            return
+        self.db.upsert_thread(**self._meta(after))
+
+    # ---------------------------------------------------------------- 首楼
+    async def ensure_starter(self, thread: discord.Thread) -> None:
+        """论坛帖的正文是 starter message，不在评论流里，必须单独取。"""
+        if self.db.thread_has_starter(str(thread.id)):
+            return
+        msg = getattr(thread, "starter_message", None)
+        if msg is None:
+            try:
+                msg = await thread.fetch_message(thread.id)
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                return
+        if msg is not None:
+            self.store_message(msg)
+
+    # ---------------------------------------------------------------- L2 对账
+    def _build_reconciler(self):
+        minutes = max(1, int(self.scope.reconcile_minutes or 10))
+
+        @tasks.loop(minutes=minutes)
+        async def runner() -> None:
+            await self.bot.wait_until_ready()
+            try:
+                await self.reconcile_all()
+            except Exception:                              # noqa: BLE001
+                log.exception("对账任务失败")
+
+        return runner
+
+    @property
+    def reconciler(self):
+        return self._reconciler
+
+    async def reconcile_all(self) -> None:
+        active = 0
+        for guild in self.bot.guilds:
+            for thread in guild.threads:
+                if not self.allows(thread):
+                    continue
+                active += 1
+                await self.reconcile_thread(thread)
+        log.debug("对账完成，活跃帖 %s 个", active)
+
+    async def reconcile_thread(self, thread: discord.Thread) -> None:
+        stored = self.db.thread_last_msg_id(str(thread.id))
+        if stored is None:
+            await self.sync_thread(thread)
+            return
+        if thread.last_message_id and str(thread.last_message_id) == stored:
+            return                                   # 一致，跳过
+        await self.sync_thread(thread, after_id=stored)
+
+    async def sync_thread(
+        self, thread: discord.Thread, after_id: str | None = None
+    ) -> int:
+        """按游标补齐单个帖子的消息，返回写入条数。"""
+        if self.scope.include_starter_message:
+            await self.ensure_starter(thread)
+
+        kwargs: dict = {"oldest_first": True, "limit": None}
+        if after_id:
+            kwargs["after"] = discord.Object(id=int(after_id))
+
+        written = 0
+        try:
+            async for msg in thread.history(**kwargs):
+                self.store_message(msg)
+                written += 1
+                if written % 200 == 0:
+                    await asyncio.sleep(PAGE_PAUSE)
+                if written >= MAX_THREAD_FETCH:
+                    log.warning("帖子 %s 单次同步达到上限 %s，暂停", thread.id, MAX_THREAD_FETCH)
+                    break
+        except (discord.Forbidden, discord.NotFound, discord.HTTPException) as exc:
+            log.warning("帖子 %s 同步失败：%s", thread.id, exc)
+            return written
+
+        self.db.touch_thread(
+            str(thread.id),
+            last_msg_id=str(thread.last_message_id) if thread.last_message_id else None,
+            message_count=getattr(thread, "message_count", None),
+            last_activity_ts=time.time(),
+        )
+        if written:
+            log.info("补齐帖子 %s：%s 条", thread.id, written)
+        return written
+
+    # ---------------------------------------------------------------- L3 回填
+    async def backfill_channel(
+        self, channel: discord.TextChannel | discord.ForumChannel, days: int = 0
+    ) -> dict[str, int]:
+        """扫描一个论坛/文本频道下的帖子（含归档）。"""
+        stat = {"threads": 0, "messages": 0}
+        cutoff = time.time() - days * 86400 if days else 0
+
+        threads: list[discord.Thread] = list(getattr(channel, "threads", []))
+        if self.scope.include_archived:
+            try:
+                async for th in channel.archived_threads(limit=None):
+                    threads.append(th)
+            except (discord.Forbidden, discord.HTTPException) as exc:
+                log.warning("归档帖扫描失败 %s：%s", channel.id, exc)
+
+        for th in threads:
+            if not self.allows(th):
+                continue
+            if cutoff and th.created_at and th.created_at.timestamp() < cutoff:
+                continue
+            stat["threads"] += 1
+            stat["messages"] += await self.sync_thread(th)
+
+        return stat
+
+    # ---------------------------------------------------------------- 命令
+    @commands.hybrid_command(name="backfill", description="回填某个频道的历史（管理员）")
+    @commands.has_guild_permissions(manage_guild=True)
+    async def backfill(
+        self,
+        ctx: commands.Context,
+        channel: discord.TextChannel,
+        days: int = 0,
+    ) -> None:
+        await ctx.defer(ephemeral=True)
+        stat = await self.backfill_channel(channel, days)
+        await ctx.reply(
+            f"回填完成：`#{channel.name}`\n"
+            f"帖子 {stat['threads']} 个 · 消息 {stat['messages']} 条",
+            ephemeral=True,
+        )
+
+    @commands.hybrid_command(name="reconcile", description="立即执行一次增量对账（管理员）")
+    @commands.has_guild_permissions(manage_guild=True)
+    async def reconcile_cmd(self, ctx: commands.Context) -> None:
+        await ctx.defer(ephemeral=True)
+        start = time.time()
+        await self.reconcile_all()
+        await ctx.reply(f"对账完成，耗时 {time.time() - start:.1f}s", ephemeral=True)
