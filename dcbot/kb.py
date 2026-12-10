@@ -74,8 +74,12 @@ def sync_kb(db: Database, kb_dir: Path) -> int:
 
     docs: list[dict] = []
     for path in sorted(kb_dir.rglob("*")):
-        if path.is_file() and path.suffix.lower() in SUPPORTED:
-            docs.extend(parse_file(path, kb_dir))
+        if not path.is_file() or path.suffix.lower() not in SUPPORTED:
+            continue
+        # 下划线 / 点开头的文件是模板与说明，不参与检索
+        if path.name.startswith(("_", ".")):
+            continue
+        docs.extend(parse_file(path, kb_dir))
     count = db.replace_kb(docs)
     log.info("知识库已索引：%s 个文件 / %s 个分块", len({d["path"] for d in docs}), count)
     return count
