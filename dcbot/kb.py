@@ -14,6 +14,28 @@ log = logging.getLogger(__name__)
 SUPPORTED = {".md", ".markdown", ".txt", ".rst"}
 _HEADING = re.compile(r"^(#{1,6})\s+(.*)$")
 
+_CATALOG = re.compile(
+    r"有什么(?:教程|文档|资料|内容)|有哪些(?:教程|文档|资料)|"
+    r"知识库(?:里)?(?:有|收录)(?:什么|哪些)|^(?:目录|索引|知识库)$"
+)
+
+
+def is_catalog_question(question: str) -> bool:
+    """问「有什么文档」这类问题，直接列清单，不走检索。"""
+    return bool(_CATALOG.search((question or "").strip()))
+
+
+def catalog_text(db: Database) -> str:
+    rows = db.query("SELECT path, COUNT(*) c FROM kb_docs GROUP BY path ORDER BY path")
+    if not rows:
+        return "知识库目前是空的。把文档放进 `knowledge/` 后执行 `!kb-reload`。"
+    lines = [f"**知识库当前收录 {len(rows)} 篇文档：**", ""]
+    for row in rows:
+        lines.append(f"- {row['path'].rsplit('.', 1)[0]}")
+    lines.append("")
+    lines.append("直接问具体问题就行，不用管文档名。")
+    return "\n".join(lines)
+
 
 def _split_long(text: str, max_chars: int, overlap: int) -> Iterator[str]:
     text = text.strip()

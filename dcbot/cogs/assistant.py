@@ -10,6 +10,7 @@ import discord
 from discord.ext import commands
 
 from ..conversation import ConversationStore
+from ..kb import catalog_text, is_catalog_question
 from ..prompts import ANSWER_USER, REWRITE_SYSTEM, REWRITE_USER, build_answer_system
 from ..utils import iso, split_text
 
@@ -111,6 +112,9 @@ class Assistant(commands.Cog):
 
     # ---------------------------------------------------------------- 生成
     async def answer(self, message: discord.Message, question: str) -> tuple[str, int]:
+        if is_catalog_question(question):
+            return catalog_text(self.db), 99
+
         query = await self._rewrite(question)
         hit = self._retrieve(query)
         kb_block, ctx_block, refs = self._blocks(hit)
@@ -146,6 +150,9 @@ class Assistant(commands.Cog):
         return text, refs
 
     async def answer_from_text(self, author: str, question: str) -> str:
+        if is_catalog_question(question):
+            return catalog_text(self.db)
+
         query = await self._rewrite(question)
         kb_block, ctx_block, _ = self._blocks(self._retrieve(query))
         prompt = ANSWER_USER.format(
