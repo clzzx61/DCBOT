@@ -2,10 +2,26 @@
 
 from __future__ import annotations
 
+import os
 import re
 
 _CJK_RUN = re.compile(r"[\u4e00-\u9fff]+")
 _CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+
+def detect_proxy() -> str:
+    """从环境变量探测可用的 HTTP 代理。
+
+    取 PROXY_URL 优先，其次 HTTPS_PROXY / HTTP_PROXY。
+    含 '*' 的条目（如 NO_PROXY 里的 127.0.0.1:*）会让 httpx 解析崩溃，
+    这里直接跳过。
+    """
+    for name in ("PROXY_URL", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
+        value = (os.getenv(name) or "").strip()
+        if not value or "*" in value:
+            continue
+        return value
+    return ""
 
 
 def clean(text: str) -> str:

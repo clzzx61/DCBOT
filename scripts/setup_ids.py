@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -50,7 +51,14 @@ def main() -> int:
         return 1
 
     headers = {"Authorization": f"Bot {token}"}
-    with httpx.Client(base_url=API, headers=headers, timeout=30) as cli:
+    from dcbot.utils import detect_proxy
+
+    proxy = detect_proxy() or None
+    if proxy:
+        print(f"使用代理：{proxy}")
+    with httpx.Client(
+        base_url=API, headers=headers, timeout=30, trust_env=False, proxy=proxy
+    ) as cli:
         me = cli.get("/users/@me")
         if me.status_code == 401:
             print("Token 无效（401）。去 Developer Portal 重新 Reset Token。")

@@ -21,7 +21,8 @@ exclude:
   # 例：闲聊区、语音区
   categories: []
   # 例：成人频道、bot 日志频道
-  channels: []
+  channels:
+    - 1580465374334550032   # #成人-喝茶吹水r18-chat，不采
   threads: []
 
 forum:

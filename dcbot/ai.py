@@ -22,17 +22,25 @@ class LLM:
         model: str,
         small_model: str = "",
         timeout: float = 180.0,
+        proxy: str = "",
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.model = model
         self.small_model = small_model or model
         self.timeout = timeout
+        self.proxy = proxy.strip()
         self._client: httpx.AsyncClient | None = None
 
     async def _client_or_create(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
-            self._client = httpx.AsyncClient(timeout=self.timeout)
+            # trust_env=False：环境里的 NO_PROXY 常带 "127.0.0.1:*" 这类通配符，
+            # httpx 解析时会当成非法端口直接抛错。需要代理时显式配 PROXY_URL。
+            self._client = httpx.AsyncClient(
+                timeout=self.timeout,
+                trust_env=False,
+                proxy=self.proxy or None,
+            )
         return self._client
 
     async def chat(

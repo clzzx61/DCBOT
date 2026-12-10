@@ -1,4 +1,4 @@
-"""配置加载：。env + config/scope.yaml -> Config。"""
+﻿"""配置加载：。env + config/scope.yaml -> Config。"""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .scope import Scope
+from .utils import detect_proxy
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -108,6 +109,7 @@ class Config:
     llm_temperature: float = 0.2
     llm_max_tokens: int = 1600
     llm_timeout: float = 180.0
+    proxy_url: str = ""
 
     # --- 检索 ---
     kb_dir: str = "knowledge"
@@ -172,6 +174,7 @@ class Config:
             llm_temperature=float(os.getenv("LLM_TEMPERATURE", "0.2") or 0.2),
             llm_max_tokens=_int("LLM_MAX_TOKENS", 1600),
             llm_timeout=float(os.getenv("LLM_TIMEOUT", "180") or 180),
+            proxy_url=_opt_str("PROXY_URL") or detect_proxy(),
             kb_dir=_opt_str("KB_DIR", "knowledge"),
             kb_top_k=_int("KB_TOP_K", 6),
             msg_top_k=_int("MSG_TOP_K", 4),

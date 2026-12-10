@@ -40,6 +40,7 @@ async def run() -> None:
         model=cfg.llm_model,
         small_model=cfg.llm_small_model,
         timeout=cfg.llm_timeout,
+        proxy=cfg.proxy_url,
     )
     chunks = sync_kb(db, cfg.kb_path)
     log.info("数据库：%s", cfg.db_file)
@@ -50,7 +51,12 @@ async def run() -> None:
     intents.members = True
     intents.guilds = True
 
-    bot = commands.Bot(command_prefix=cfg.command_prefix, intents=intents, help_command=None)
+    bot = commands.Bot(
+        command_prefix=cfg.command_prefix,
+        intents=intents,
+        help_command=None,
+        proxy=cfg.proxy_url or None,
+    )
     bot.cfg = cfg            # type: ignore[attr-defined]
     bot.db = db              # type: ignore[attr-defined]
     bot.llm = llm            # type: ignore[attr-defined]
