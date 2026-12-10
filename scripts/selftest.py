@@ -66,9 +66,10 @@ def main() -> int:
     n = sync_kb(db, ROOT / "knowledge")
     check("索引出分块", n > 0, f"{n} chunks")
     for query, expect in [
-        ("许可证 401 怎么处理", "LICENSE_401"),
-        ("默认端口怎么改", "18080"),
-        ("可以退款吗", "退款"),
+        ("八达通怎么领150", "八达通"),
+        ("SoSIM 保号", "SoSIM"),
+        ("LemFi 邀请奖励", "LemFi"),
+        ("Roam Control 怎么装", "iloader"),
     ]:
         hits = db.search_kb(query, 5)
         blob = "\n".join(r["heading"] + "\n" + r["body"] for r in hits)

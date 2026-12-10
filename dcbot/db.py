@@ -417,7 +417,7 @@ class Database:
             try:
                 rows = self.conn.execute(
                     "SELECT d.* FROM kb_fts f JOIN kb_docs d ON d.id=CAST(f.doc_id AS INTEGER) "
-                    "WHERE kb_fts MATCH ? ORDER BY rank LIMIT ?",
+                    "WHERE kb_fts MATCH ? ORDER BY bm25(kb_fts, 8.0, 1.0) LIMIT ?",
                     (match, limit),
                 ).fetchall()
             except sqlite3.OperationalError:
@@ -627,7 +627,7 @@ class Database:
                 return list(
                     self.conn.execute(
                         "SELECT a.* FROM qa_fts f JOIN qa_approved a ON a.id=CAST(f.qa_id AS INTEGER) "
-                        "WHERE qa_fts MATCH ? ORDER BY rank LIMIT ?",
+                        "WHERE qa_fts MATCH ? ORDER BY bm25(qa_fts, 6.0, 1.0) LIMIT ?",
                         (match, limit),
                     ).fetchall()
                 )

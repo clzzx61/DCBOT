@@ -76,8 +76,9 @@ def sync_kb(db: Database, kb_dir: Path) -> int:
     for path in sorted(kb_dir.rglob("*")):
         if not path.is_file() or path.suffix.lower() not in SUPPORTED:
             continue
-        # 下划线 / 点开头的文件是模板与说明，不参与检索
-        if path.name.startswith(("_", ".")):
+        # 路径中任意一段以下划线或点开头，都视为内部文件（模板 / 素材 / 原始导出）
+        rel_parts = path.relative_to(kb_dir).parts
+        if any(part.startswith(("_", ".")) for part in rel_parts):
             continue
         docs.extend(parse_file(path, kb_dir))
     count = db.replace_kb(docs)
