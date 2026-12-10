@@ -226,6 +226,13 @@ class Assistant(commands.Cog):
     async def on_message(self, message: discord.Message) -> None:
         if not self.should_answer(message):
             return
+        # 命令消息不参与答疑：`!kb-reload` 这类应只执行命令本身
+        try:
+            ctx = await self.bot.get_context(message)
+            if ctx.valid:
+                return
+        except Exception:                                 # noqa: BLE001
+            pass
         question = self.clean_question(message)
         if not question:
             await self._send(message, "把问题直接打出来就行，我按知识库回答。")
