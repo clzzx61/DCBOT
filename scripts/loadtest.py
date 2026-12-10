@@ -71,7 +71,7 @@ async def main() -> int:
     check("知识库非空", chunks > 0, f"{chunks} chunks")
     check("命令数 >= 6", len(names) >= 6, f"{len(names)}")
 
-    for expect in ("backfill", "reconcile", "digest", "kb-reload", "bot-stats", "bot-perm", "status", "who", "export", "mine", "review", "reset", "ask"):
+    for expect in ("backfill", "reconcile", "digest", "kb-reload", "bot-stats", "bot-perm", "status", "who", "export", "mine", "review", "reset", "ask", "ids"):
         check(f"命令 {expect} 已注册", expect in names)
 
     check("collector 对账任务在跑", any("Collector" in c.qualified_name for c in bot.cogs.values()))

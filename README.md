@@ -73,6 +73,7 @@ Create Public Threads, Send Messages in Threads, Manage Messages
 | `!mine [天] [条数]` | 管理服务器 | 从历史帖子抽取问答进待审队列 |
 | `!review` | 管理服务器 | 逐条审核待入库问答 |
 | `!bot-stats` | 所有人 | 采集与知识库统计 |
+| `!ids` | 所有人 | 打印当前频道/分类/服务器的 ID，填配置用 |
 | `!bot-perm` | 管理服务器 | 自检：哪些频道读不到 |
 
 ---

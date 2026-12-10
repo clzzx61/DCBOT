@@ -1,4 +1,4 @@
-﻿"""管理命令：知识库重载、统计、权限自检。"""
+"""管理命令：知识库重载、统计、权限自检。"""
 
 from __future__ import annotations
 
@@ -37,6 +37,33 @@ class Admin(commands.Cog):
             f"模型：`{self.cfg.llm_model}`　简报频道：`{self.cfg.digest_channel_id or '未配置'}`",
             ephemeral=True,
         )
+
+    @commands.hybrid_command(name="ids", description="打印当前上下文的全部 ID，方便填配置")
+    async def show_ids(self, ctx: commands.Context) -> None:
+        ch = ctx.channel
+        parent = getattr(ch, "parent_id", None)
+        inner = getattr(ch, "parent", None)
+        category = getattr(ch, "category_id", None) or getattr(inner, "category_id", None)
+
+        lines = []
+        if ctx.guild:
+            lines.append(f"**服务器 ID**　`{ctx.guild.id}`")
+        else:
+            lines.append("**服务器**　私信（无 guild）")
+        lines.append(f"**当前频道 ID**　`{ch.id}`")
+        lines.append(f"**频道类型**　`{ch.type}`")
+        if parent:
+            lines.append(f"**所属论坛/父频道**　`{parent}`")
+        if category:
+            lines.append(f"**所属分类 ID**　`{category}`")
+        lines.append(f"**你的用户 ID**　`{ctx.author.id}`")
+
+        roles = [r for r in getattr(ctx.author, "roles", []) if r.name != "@everyone"]
+        if roles:
+            lines.append(
+                "**你的角色 ID**　" + "　".join(f"`{r.id}`" for r in roles[:5])
+            )
+        await ctx.reply("\n".join(lines), ephemeral=True, mention_author=False)
 
     @commands.hybrid_command(name="bot-perm", description="自检 Bot 在各频道的读消息权限")
     async def check_perm(self, ctx: commands.Context) -> None:
