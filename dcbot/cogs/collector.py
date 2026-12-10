@@ -110,6 +110,35 @@ class Collector(commands.Cog):
         except Exception:                                  # noqa: BLE001
             log.exception("写入消息失败 id=%s", message.id)
 
+    # ---------------------------------------------------------------- 快照
+    async def snapshot(self) -> None:
+        """启动时把服务器/频道/帖子元信息落库，否则 label_for 只能显示 ID。"""
+        for guild in self.bot.guilds:
+            self.db.upsert_guild(str(guild.id), guild.name)
+            for ch in guild.channels:
+                self.db.upsert_channel(
+                    str(ch.id),
+                    str(guild.id),
+                    getattr(ch, "name", str(ch.id)),
+                    str(ch.type),
+                    getattr(ch, "topic", None),
+                    isinstance(ch, discord.ForumChannel),
+                )
+            for th in guild.threads:
+                self.db.upsert_thread(**self._meta(th))
+        log.info(
+            "频道快照完成：%s 个服务器 / %s 个频道",
+            len(self.bot.guilds),
+            len(self._all_channels()),
+        )
+
+    def _all_channels(self) -> list:
+        return [ch for g in self.bot.guilds for ch in g.channels]
+
+    @commands.Cog.listener()
+    async def on_ready(self) -> None:
+        await self.snapshot()
+
     # ---------------------------------------------------------------- L1 事件
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:

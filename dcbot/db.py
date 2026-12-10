@@ -146,6 +146,9 @@ class Database:
         self.conn.row_factory = sqlite3.Row
         with self._lock:
             self.conn.executescript(SCHEMA)
+            # 清理历史遗留表（早期版本创建、现已废弃）
+            for legacy in ("ticket_messages", "tickets"):
+                self.conn.execute(f"DROP TABLE IF EXISTS {legacy}")
             self.conn.commit()
 
     # ------------------------------------------------------------------ 元信息
