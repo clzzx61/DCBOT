@@ -78,10 +78,22 @@ class LLM:
                 return content.strip()
             except Exception as exc:                      # noqa: BLE001
                 last_error = exc
-                log.warning("LLM 调用失败(第 %s 次): %s", attempt + 1, exc)
+                log.warning("LLM 调用失败(第 %s 次): %s: %s", attempt + 1, type(exc).__name__, exc)
                 if attempt < retries:
                     await asyncio.sleep(1.5 * (attempt + 1))
-        raise LLMError(str(last_error))
+
+        name = type(last_error).__name__ if last_error else "Unknown"
+        detail = str(last_error) or "（无详细信息）"
+        hint = ""
+        if isinstance(last_error, LLMError) and detail.startswith("HTTP 401"):
+            hint = " → API Key 无效或过期"
+        elif "getaddrinfo" in detail or isinstance(last_error, OSError):
+            hint = " → 域名解析失败，检查 LLM_BASE_URL 是否写错或服务是否已下线"
+        elif "SSL" in detail:
+            hint = " → TLS 握手失败，可能是代理拦截或地址不是 HTTPS"
+        elif "Connect" in name:
+            hint = " → 连不上，检查网络或代理"
+        raise LLMError(f"{name}: {detail}{hint}")
 
     async def close(self) -> None:
         if self._client is not None and not self._client.is_closed:
