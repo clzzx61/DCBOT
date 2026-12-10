@@ -206,20 +206,15 @@ class Assistant(commands.Cog):
                 pass
 
     async def _send(self, message: discord.Message, text: str) -> None:
-        sent: list[discord.Message] = []
         for i, chunk in enumerate(split_text(text, 1900) or ["（空回答）"]):
             try:
                 if i == 0:
-                    sent.append(await message.reply(chunk, mention_author=False))
+                    await message.reply(chunk, mention_author=False)
                 else:
-                    sent.append(await message.channel.send(chunk))
+                    await message.channel.send(chunk)
             except discord.HTTPException:
                 log.exception("发送回答失败")
                 return
-        if self.cfg.auto_delete_seconds > 0 and not isinstance(
-            message.channel, discord.Thread
-        ):
-            asyncio.create_task(self._purge_later(sent, self.cfg.auto_delete_seconds))
 
     # ---------------------------------------------------------------- 事件
     @commands.Cog.listener()

@@ -1,4 +1,4 @@
-"""管理命令：知识库重载、统计、权限自检。"""
+﻿"""管理命令：知识库重载、统计、权限自检。"""
 
 from __future__ import annotations
 
@@ -6,6 +6,8 @@ import logging
 
 import discord
 from discord.ext import commands
+
+from ..checks import owner_only
 
 from ..kb import sync_kb
 
@@ -19,13 +21,14 @@ class Admin(commands.Cog):
         self.db = bot.db
 
     @commands.hybrid_command(name="kb-reload", description="重新索引 knowledge/ 目录（管理员）")
-    @commands.has_guild_permissions(manage_guild=True)
+    @owner_only()
     async def kb_reload(self, ctx: commands.Context) -> None:
         await ctx.defer(ephemeral=True)
         count = sync_kb(self.db, self.cfg.kb_path)
         await ctx.reply(f"知识库已重建：**{count}** 个分块。", ephemeral=True)
 
     @commands.hybrid_command(name="bot-stats", description="查看采集与知识库统计")
+    @owner_only()
     async def show_stats(self, ctx: commands.Context) -> None:
         s = self.db.stats()
         await ctx.reply(
@@ -39,6 +42,7 @@ class Admin(commands.Cog):
         )
 
     @commands.hybrid_command(name="ids", description="打印当前上下文的全部 ID，方便填配置")
+    @owner_only()
     async def show_ids(self, ctx: commands.Context) -> None:
         ch = ctx.channel
         parent = getattr(ch, "parent_id", None)
@@ -66,6 +70,7 @@ class Admin(commands.Cog):
         await ctx.reply("\n".join(lines), ephemeral=True, mention_author=False)
 
     @commands.hybrid_command(name="bot-perm", description="自检 Bot 在各频道的读消息权限")
+    @owner_only()
     async def check_perm(self, ctx: commands.Context) -> None:
         if ctx.guild is None:
             await ctx.reply("只能在服务器内使用。", ephemeral=True)

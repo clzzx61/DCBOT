@@ -1,4 +1,4 @@
-"""态势与统计：!status 当前态势、!who 话题追踪、!export 转录导出。"""
+﻿"""态势与统计：!status 当前态势、!who 话题追踪、!export 转录导出。"""
 
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ from datetime import datetime, timezone
 
 import discord
 from discord.ext import commands
+
+from ..checks import owner_only
 
 from ..classify import classify
 from ..transcript import render_html, render_markdown
@@ -176,7 +178,7 @@ class Stats(commands.Cog):
 
     # ---------------------------------------------------------------- export
     @commands.hybrid_command(name="export", description="导出频道/帖子转录（管理员）")
-    @commands.has_guild_permissions(manage_guild=True)
+    @owner_only()
     async def export(
         self,
         ctx: commands.Context,

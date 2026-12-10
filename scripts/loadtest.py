@@ -24,9 +24,9 @@ from discord.ext import commands
 from dcbot.ai import LLM
 from dcbot.cogs.admin import Admin
 from dcbot.cogs.alerts import Alerts
-from dcbot.cogs.mining import Mining
 from dcbot.cogs.stats import Stats
 from dcbot.cogs.assistant import Assistant
+from dcbot.cogs.cleanup import Cleanup
 from dcbot.cogs.collector import Collector
 from dcbot.cogs.digest import Digest
 from dcbot.config import Config
@@ -58,7 +58,7 @@ async def main() -> int:
     bot.db = db
     bot.llm = llm
 
-    for cog in (Collector(bot), Assistant(bot), Digest(bot), Admin(bot), Stats(bot), Alerts(bot), Mining(bot)):
+    for cog in (Collector(bot), Assistant(bot), Digest(bot), Admin(bot), Stats(bot), Alerts(bot), Cleanup(bot)):
         try:
             await bot.add_cog(cog)
             print(f"  PASS  装载 {type(cog).__name__}")
@@ -71,7 +71,7 @@ async def main() -> int:
     check("知识库非空", chunks > 0, f"{chunks} chunks")
     check("命令数 >= 6", len(names) >= 6, f"{len(names)}")
 
-    for expect in ("backfill", "reconcile", "digest", "kb-reload", "bot-stats", "bot-perm", "status", "who", "export", "mine", "review", "reset", "ask", "ids"):
+    for expect in ("backfill", "reconcile", "digest", "kb-reload", "bot-stats", "bot-perm", "status", "who", "export", "reset", "ask", "ids"):
         check(f"命令 {expect} 已注册", expect in names)
 
     check("collector 对账任务在跑", any("Collector" in c.qualified_name for c in bot.cogs.values()))

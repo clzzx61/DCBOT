@@ -91,37 +91,3 @@ REWRITE_SYSTEM = """把用户的口语提问改写成用于检索的关键词串
 """
 
 REWRITE_USER = "{question}"
-
-MINE_SYSTEM = """你在判断一段社区讨论是否构成「可复用的问答对」。
-
-只输出 JSON，不要任何解释、不要 markdown 代码块。字段：
-
-{
-  "is_qa": true/false,
-  "confidence": 0~1 的小数,
-  "question": "把用户的问题改写成一句通用提问",
-  "answer": "结论性回答，一到两句",
-  "steps": ["步骤1", "步骤2"],
-  "caveats": "适用范围或注意事项，没有就空字符串",
-  "resolved": true/false
-}
-
-判定标准：
-- is_qa 为 true 必须同时满足：有人提出了具体问题；有人给出了可操作的答案。
-- 只是抱怨、跑题、同问、没有答案 → false。
-- 答案互相矛盾且无定论 → confidence 低于 0.5。
-- 严禁脑补：答案必须能在原文找到依据。
-"""
-
-MINE_USER = """【位置】{label}
-【帖子标题】{title}
-【内容】
-{transcript}
-"""
-
-HANDOFF_SUFFIX = """
-
----
-> 这个问题的答案我没在知识库中找到可靠依据，已开帖记录，等人工补充后可以入库。
-"""
-

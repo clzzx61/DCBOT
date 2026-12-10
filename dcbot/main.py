@@ -12,9 +12,9 @@ from discord.ext import commands
 from .ai import LLM
 from .cogs.admin import Admin
 from .cogs.alerts import Alerts
-from .cogs.mining import Mining
 from .cogs.stats import Stats
 from .cogs.assistant import Assistant
+from .cogs.cleanup import Cleanup
 from .cogs.collector import Collector
 from .cogs.digest import Digest
 from .config import Config
@@ -94,7 +94,7 @@ async def run() -> None:
         await bot.add_cog(Admin(bot))
         await bot.add_cog(Stats(bot))
         await bot.add_cog(Alerts(bot))
-        await bot.add_cog(Mining(bot))
+        await bot.add_cog(Cleanup(bot))
         try:
             await bot.start(cfg.token)
         finally:

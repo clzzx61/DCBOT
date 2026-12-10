@@ -1,4 +1,4 @@
-"""采集：范围判定 + 事件落库 + 增量对账 + 存量回填。
+﻿"""采集：范围判定 + 事件落库 + 增量对账 + 存量回填。
 
 三层保障：
   L1 事件流  —— on_message / on_thread_* 实时写入
@@ -13,7 +13,11 @@ import logging
 import time
 
 import discord
+from discord.ext import commands
+
 from discord.ext import commands, tasks
+
+from ..checks import owner_only
 
 log = logging.getLogger(__name__)
 
@@ -294,7 +298,7 @@ class Collector(commands.Cog):
 
     # ---------------------------------------------------------------- 命令
     @commands.hybrid_command(name="backfill", description="回填某个频道的历史（管理员）")
-    @commands.has_guild_permissions(manage_guild=True)
+    @owner_only()
     async def backfill(
         self,
         ctx: commands.Context,
@@ -310,7 +314,7 @@ class Collector(commands.Cog):
         )
 
     @commands.hybrid_command(name="reconcile", description="立即执行一次增量对账（管理员）")
-    @commands.has_guild_permissions(manage_guild=True)
+    @owner_only()
     async def reconcile_cmd(self, ctx: commands.Context) -> None:
         await ctx.defer(ephemeral=True)
         start = time.time()

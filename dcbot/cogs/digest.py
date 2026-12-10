@@ -1,4 +1,4 @@
-"""简报：把一段时间内的消息按频道/帖子分组，两段式（map-reduce）用模型汇总。"""
+﻿"""简报：把一段时间内的消息按频道/帖子分组，两段式（map-reduce）用模型汇总。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,11 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
 import discord
+from discord.ext import commands
+
 from discord.ext import commands, tasks
+
+from ..checks import owner_only
 
 from ..prompts import (
     DIGEST_FINAL_SYSTEM,
@@ -238,7 +242,7 @@ class Digest(commands.Cog):
 
     # ------------------------------------------------------------------ 命令
     @commands.hybrid_command(name="digest", description="立即生成一份简报（管理员）")
-    @commands.has_guild_permissions(manage_guild=True)
+    @owner_only()
     async def digest_cmd(self, ctx: commands.Context, hours: int = 24) -> None:
         await ctx.defer()
         body = await self.run_digest(max(1, min(hours, 24 * 14)))
