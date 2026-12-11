@@ -1,0 +1,31 @@
+dcbot — Discord 社区助理
+Copyright (C) 2026
+
+本程序是自由软件：你可以依据自由软件基金会发布的 GNU Affero 通用公共
+许可证（GNU Affero General Public License）第 3 版或（由你选择）任何更新
+的版本，重新发布和/或修改它。
+
+本程序基于"希望它有用"的目的发布，但不提供任何担保，甚至不包含
+适销性或特定用途适用性的默示担保。详见 GNU Affero 通用公共许可证。
+
+你应该已经收到一份 GNU Affero 通用公共许可证的副本。如果没有，
+请见 <https://www.gnu.org/licenses/agpl-3.0.txt>。
+
+────────────────────────────────────────────────────────────
+许可证全文
+────────────────────────────────────────────────────────────
+分发本程序（或基于它的衍生作品）时，请把 GNU AGPL v3 全文放入仓库根目录
+的 LICENSE 文件，例如：
+
+    curl -o LICENSE https://www.gnu.org/licenses/agpl-3.0.txt
+
+本仓库早期版本以"来源参考/移植"方式借用了下列项目，注意它们的许可证：
+
+  - modmail-dev/Modmail (AGPL-3.0)          —— transcript 结构
+  - Cog-Creators/Red-DiscordBot (GPL-3.0)   —— 配置与 cog 生命周期参考
+  - Zero6992/chatGPT-discord-bot (GPL-2.0)  —— 会话隔离存储
+  - discord-tickets/bot (GPL-3.0)           —— 转录模板设计（仅参考）
+  - AnswerOverflow/AnswerOverflow (MIT)     —— 帖子索引数据模型（仅参考）
+  - Tyrrrz/DiscordChatExporter (MIT)        —— REST 分页与限速算法（仅参考）
+
+详见 PROVENANCE.md。

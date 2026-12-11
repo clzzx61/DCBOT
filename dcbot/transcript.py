@@ -7,16 +7,19 @@
 from __future__ import annotations
 
 import html
-from datetime import datetime, timezone
+
+from .timeutil import fmt as _fmt
 
 
-def _fmt(ts: float | None, pattern: str = "%Y-%m-%d %H:%M:%S") -> str:
-    if not ts:
-        return "-"
-    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime(pattern)
+def render_markdown(
+    title: str,
+    messages: list[dict],
+    meta: dict | None = None,
+    tz_name: str = "Asia/Shanghai",
+) -> str:
+    def stamp(ts: float | None) -> str:
+        return _fmt(ts, tz_name, "%Y-%m-%d %H:%M:%S") or "-"
 
-
-def render_markdown(title: str, messages: list[dict], meta: dict | None = None) -> str:
     lines = [f"# {title}", ""]
     if meta:
         for k, v in meta.items():
@@ -30,14 +33,22 @@ def render_markdown(title: str, messages: list[dict], meta: dict | None = None) 
         who = m.get("author_name") or m.get("author_id") or "?"
         deleted = " ~~[已删除]~~" if m.get("deleted_ts") else ""
         body = (m.get("content") or "").replace("\n", "  \n")
-        lines.append(f"**{who}** · {_fmt(m.get('created_ts'))}{deleted}")
+        lines.append(f"**{who}** · {stamp(m.get('created_ts'))}{deleted}")
         lines.append("")
         lines.append(body or "_（无文本内容）_")
         lines.append("")
     return "\n".join(lines)
 
 
-def render_html(title: str, messages: list[dict], meta: dict | None = None) -> str:
+def render_html(
+    title: str,
+    messages: list[dict],
+    meta: dict | None = None,
+    tz_name: str = "Asia/Shanghai",
+) -> str:
+    def stamp(ts: float | None) -> str:
+        return _fmt(ts, tz_name, "%Y-%m-%d %H:%M:%S") or "-"
+
     rows = []
     for m in messages:
         who = html.escape(str(m.get("author_name") or m.get("author_id") or "?"))
@@ -45,7 +56,7 @@ def render_html(title: str, messages: list[dict], meta: dict | None = None) -> s
         deleted = ' <span class="del">[已删除]</span>' if m.get("deleted_ts") else ""
         rows.append(
             f'<div class="msg"><div class="meta"><b>{who}</b>'
-            f'<span>{_fmt(m.get("created_ts"))}</span>{deleted}</div>'
+            f'<span>{stamp(m.get("created_ts"))}</span>{deleted}</div>'
             f'<div class="body">{body or "（无文本内容）"}</div></div>'
         )
 
@@ -70,6 +81,6 @@ ul{{color:#b5bac1;font-size:13px}}
 </style></head><body>
 <h1>{html.escape(title)}</h1>
 {meta_html}
-<p style="color:#949ba4;font-size:13px">共 {len(messages)} 条</p>
+<p>共 {len(messages)} 条</p>
 {"".join(rows)}
 </body></html>"""

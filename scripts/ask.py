@@ -3,7 +3,7 @@
 用途：调知识库、验证模型连通、看召回质量。
 
 用法：
-    .venv\\Scripts\\python scripts\\ask.py 怎么改默认端口
+    .venv\\Scripts\\python.exe scripts\\ask.py 怎么改默认端口
 """
 
 from __future__ import annotations
@@ -22,18 +22,16 @@ from dcbot.ai import LLM
 from dcbot.config import Config
 from dcbot.db import Database
 from dcbot.prompts import ANSWER_USER, build_answer_system
+from dcbot.relevance import answerable
 
 
 def build_blocks(db: Database, query: str, cfg: Config):
     kb = db.search_kb(query, cfg.kb_top_k)
-    qa = db.search_qa(query, 4)
     msgs = db.search_messages(query, cfg.msg_top_k)
 
     lines = []
     for i, row in enumerate(kb, 1):
         lines.append(f"[K{i}] {row['path']} › {row['heading']}\n{row['body'].strip()}")
-    for i, row in enumerate(qa, 1):
-        lines.append(f"[Q{i}] {row['question']}\nA: {row['answer']}")
     kb_block = "\n\n".join(lines) if lines else "（知识库无命中）"
 
     ctx = []
@@ -42,7 +40,8 @@ def build_blocks(db: Database, query: str, cfg: Config):
         ctx.append(f"[C{i}] {label} {row['author_name']}: {(row['content'] or '')[:150]}")
     ctx_block = "\n".join(ctx) if ctx else "（无相关历史讨论）"
 
-    return kb_block, ctx_block, len(kb) + len(qa) + len(msgs), kb
+    evidence = [r["body"] for r in kb] + [(r["content"] or "") for r in msgs]
+    return kb_block, ctx_block, kb, evidence
 
 
 async def main() -> int:
@@ -59,9 +58,11 @@ async def main() -> int:
     )
 
     t = time.time()
-    kb_block, ctx_block, refs, kb = build_blocks(db, question, cfg)
+    kb_block, ctx_block, kb, evidence = build_blocks(db, question, cfg)
+    ok, cov = answerable(question, evidence, cfg.min_answer_coverage)
     print(f"问题：{question}")
-    print(f"召回：知识库 {len(kb)} 条，另有历史讨论，合计 {refs} 条  ({time.time()-t:.2f}s)")
+    print(f"召回：知识库 {len(kb)} 条  覆盖率 {cov:.2f}  "
+          f"{'可回答' if ok else '证据不足（线上会转人工）'}  ({time.time() - t:.2f}s)")
     for i, row in enumerate(kb[:5], 1):
         print(f"   K{i} {row['path']} › {row['heading']}")
     print()
@@ -85,7 +86,7 @@ async def main() -> int:
         db.close()
         return 1
 
-    print(f"回答（{time.time()-t:.1f}s）：")
+    print(f"回答（{time.time() - t:.1f}s）：")
     print("-" * 60)
     print(answer)
     print("-" * 60)

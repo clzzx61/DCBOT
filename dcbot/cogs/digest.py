@@ -1,15 +1,13 @@
-﻿"""简报：把一段时间内的消息按频道/帖子分组，两段式（map-reduce）用模型汇总。"""
+"""简报：把一段时间内的消息按频道/帖子分组，两段式（map-reduce）用模型汇总。"""
 
 from __future__ import annotations
 
 import logging
 import time
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 
 import discord
-from discord.ext import commands
-
 from discord.ext import commands, tasks
 
 from ..checks import owner_only
@@ -20,22 +18,10 @@ from ..prompts import (
     DIGEST_GROUP_SYSTEM,
     DIGEST_GROUP_USER,
 )
+from ..timeutil import fmt as _fmt, get_tz
 from ..utils import split_text
 
 log = logging.getLogger(__name__)
-
-
-def _tz(name: str):
-    try:
-        from zoneinfo import ZoneInfo
-
-        return ZoneInfo(name)
-    except Exception:                                     # noqa: BLE001
-        return timezone(timedelta(hours=8))
-
-
-def _fmt(ts: float, tz, pattern: str = "%Y-%m-%d %H:%M") -> str:
-    return datetime.fromtimestamp(ts, tz=tz).strftime(pattern)
 
 
 class Digest(commands.Cog):
@@ -44,7 +30,8 @@ class Digest(commands.Cog):
         self.cfg = bot.cfg
         self.db = bot.db
         self.llm = bot.llm
-        self.tz = _tz(self.cfg.timezone)
+        self.tz = get_tz(self.cfg.timezone)
+        self.tz_name = self.cfg.timezone
         self._runner = self._build_runner()
         if self.cfg.digest_enabled:
             self._runner.start()
@@ -87,7 +74,7 @@ class Digest(commands.Cog):
                     body = "（附件）"
                 else:
                     continue
-            stamp = _fmt(row["created_ts"], self.tz, "%H:%M")
+            stamp = _fmt(row["created_ts"], self.tz_name, "%H:%M")
             lines.append(f"{stamp} {row['author_name']}: {body[:400]}")
 
         if not lines:
@@ -127,7 +114,7 @@ class Digest(commands.Cog):
 
         header = (
             f"## 社区简报 · 近 {hours} 小时\n"
-            f"> {_fmt(start, self.tz)} → {_fmt(end, self.tz)} · {len(rows)} 条消息\n\n"
+            f"> {_fmt(start, self.tz_name)} → {_fmt(end, self.tz_name)} · {len(rows)} 条消息\n\n"
         )
 
         if not rows:
@@ -155,8 +142,8 @@ class Digest(commands.Cog):
                             "role": "user",
                             "content": DIGEST_GROUP_USER.format(
                                 label=label,
-                                start=_fmt(start, self.tz, "%m-%d %H:%M"),
-                                end=_fmt(end, self.tz, "%m-%d %H:%M"),
+                                start=_fmt(start, self.tz_name, "%m-%d %H:%M"),
+                                end=_fmt(end, self.tz_name, "%m-%d %H:%M"),
                                 count=len(items),
                                 transcript=transcript,
                             ),
@@ -177,8 +164,8 @@ class Digest(commands.Cog):
             return body
 
         final_user = DIGEST_FINAL_USER.format(
-            start=_fmt(start, self.tz),
-            end=_fmt(end, self.tz),
+            start=_fmt(start, self.tz_name),
+            end=_fmt(end, self.tz_name),
             groups=len(notes),
             total=len(rows),
             notes="\n\n".join(notes),

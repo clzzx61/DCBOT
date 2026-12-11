@@ -1,14 +1,14 @@
-﻿"""管理命令：知识库重载、统计、权限自检。"""
+"""管理命令：知识库重载、统计、命令同步、保留策略、权限自检。"""
 
 from __future__ import annotations
 
 import logging
+import time
 
 import discord
 from discord.ext import commands
 
 from ..checks import owner_only
-
 from ..kb import sync_kb
 
 log = logging.getLogger(__name__)
@@ -20,7 +20,7 @@ class Admin(commands.Cog):
         self.cfg = bot.cfg
         self.db = bot.db
 
-    @commands.hybrid_command(name="kb-reload", description="重新索引 knowledge/ 目录（管理员）")
+    @commands.hybrid_command(name="kb-reload", description="重新索引 knowledge/ 目录（所有者）")
     @owner_only()
     async def kb_reload(self, ctx: commands.Context) -> None:
         await ctx.defer(ephemeral=True)
@@ -36,10 +36,37 @@ class Admin(commands.Cog):
             f"消息：`{s['messages']}`\n"
             f"频道：`{s['channels']}`　帖子：`{s['threads']}`\n"
             f"知识库分块：`{s['kb_chunks']}`\n"
-            f"已生成简报：`{s['digests']}`\n"
+            f"已生成简报：`{s['digests']}`　推送记录：`{s['alerts']}`\n"
             f"模型：`{self.cfg.llm_model}`　简报频道：`{self.cfg.digest_channel_id or '未配置'}`",
             ephemeral=True,
         )
+
+    @commands.hybrid_command(name="sync", description="重新同步斜杠命令（所有者）")
+    @owner_only()
+    async def sync_cmd(self, ctx: commands.Context) -> None:
+        await ctx.defer(ephemeral=True)
+        if self.cfg.sync_guild_id:
+            guild = discord.Object(id=self.cfg.sync_guild_id)
+            self.bot.tree.copy_global_to(guild=guild)
+            synced = await self.bot.tree.sync(guild=guild)
+        else:
+            synced = await self.bot.tree.sync()
+        await ctx.reply(f"已同步 **{len(synced)}** 条命令。", ephemeral=True)
+
+    @commands.hybrid_command(name="prune", description="清理早于 N 天的消息（所有者）")
+    @owner_only()
+    async def prune_cmd(self, ctx: commands.Context, days: int = 0) -> None:
+        await ctx.defer(ephemeral=True)
+        n = days or self.cfg.message_retention_days
+        if n <= 0:
+            await ctx.reply(
+                "未指定天数，且 MESSAGE_RETENTION_DAYS=0（不自动清理）。"
+                "用法：`!prune 90`",
+                ephemeral=True,
+            )
+            return
+        removed = self.db.prune_messages(time.time() - n * 86400)
+        await ctx.reply(f"已清理 **{removed}** 条早于 {n} 天的消息。", ephemeral=True)
 
     @commands.hybrid_command(name="ids", description="打印当前上下文的全部 ID，方便填配置")
     @owner_only()

@@ -96,9 +96,8 @@ def fts_query(query: str, max_terms: int = 24) -> str | None:
     return " OR ".join('"' + t.replace('"', '""') + '"' for t in uniq)
 
 
-def iso(ts: float | None) -> str:
-    from datetime import datetime, timezone
+def iso(ts: float | None, tz_name: str = "Asia/Shanghai") -> str:
+    """展示用时间：统一走配置时区（以前硬编码 UTC，与简报差 8 小时）。"""
+    from .timeutil import fmt
 
-    if not ts:
-        return ""
-    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M")
+    return fmt(ts, tz_name, "%Y-%m-%d %H:%M")

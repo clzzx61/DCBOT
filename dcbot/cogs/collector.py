@@ -1,4 +1,4 @@
-﻿"""采集：范围判定 + 事件落库 + 增量对账 + 存量回填。
+"""采集：范围判定 + 事件落库 + 增量对账 + 存量回填。
 
 三层保障：
   L1 事件流  —— on_message / on_thread_* 实时写入
@@ -13,8 +13,6 @@ import logging
 import time
 
 import discord
-from discord.ext import commands
-
 from discord.ext import commands, tasks
 
 from ..checks import owner_only
@@ -23,6 +21,7 @@ log = logging.getLogger(__name__)
 
 PAGE_PAUSE = 0.6          # 每 200 条让出一次速率配额
 MAX_THREAD_FETCH = 5000   # 单帖单次同步上限，防止暴走
+MAX_CHANNEL_FETCH = 2000  # 单频道单次对账上限
 
 
 class Collector(commands.Cog):
@@ -77,6 +76,7 @@ class Collector(commands.Cog):
             "message_count": getattr(thread, "message_count", None),
             "last_msg_id": str(thread.last_message_id) if thread.last_message_id else None,
             "last_activity_ts": time.time(),
+            "is_private": bool(getattr(thread, "is_private", lambda: False)()),
         }
 
     def store_message(self, message: discord.Message) -> None:
@@ -111,15 +111,24 @@ class Collector(commands.Cog):
             )
             if is_thread and message.id == ch.id:
                 self.db.set_starter(str(ch.id), message.content or "")
+            if not is_thread:
+                # 文字频道也要维护游标，否则 L2 对账没有可比的基准
+                self.db.touch_channel(str(container), last_msg_id=str(message.id))
         except Exception:                                  # noqa: BLE001
             log.exception("写入消息失败 id=%s", message.id)
 
     # ---------------------------------------------------------------- 快照
     async def snapshot(self) -> None:
-        """启动时把服务器/频道/帖子元信息落库，否则 label_for 只能显示 ID。"""
+        """启动时把服务器/频道/帖子元信息落库，否则 label_for 只能显示 ID。
+
+        注意：这里也要守 scope，否则被排除频道的帖子会出现在统计里，
+        造成"新帖数"与"评论数"两套口径。
+        """
         for guild in self.bot.guilds:
             self.db.upsert_guild(str(guild.id), guild.name)
             for ch in guild.channels:
+                if not self.allows(ch):
+                    continue
                 self.db.upsert_channel(
                     str(ch.id),
                     str(guild.id),
@@ -127,8 +136,12 @@ class Collector(commands.Cog):
                     str(ch.type),
                     getattr(ch, "topic", None),
                     isinstance(ch, discord.ForumChannel),
+                    parent_id=str(getattr(ch, "parent_id", "") or "") or None,
+                    category_id=str(getattr(ch, "category_id", "") or "") or None,
                 )
             for th in guild.threads:
+                if not self.allows(th):
+                    continue
                 self.db.upsert_thread(**self._meta(th))
         log.info(
             "频道快照完成：%s 个服务器 / %s 个频道",
@@ -224,7 +237,64 @@ class Collector(commands.Cog):
                     continue
                 active += 1
                 await self.reconcile_thread(thread)
-        log.debug("对账完成，活跃帖 %s 个", active)
+        filled = await self.reconcile_channels()
+        self._heartbeat()
+        log.debug("对账完成，活跃帖 %s 个，频道补漏 %s 条", active, filled)
+
+    def _heartbeat(self) -> None:
+        """给容器 HEALTHCHECK 用的心跳文件。"""
+        try:
+            hb = self.db.path.parent / ".heartbeat"
+            hb.parent.mkdir(parents=True, exist_ok=True)
+            hb.touch()
+        except OSError as exc:
+            log.warning("写心跳失败：%s", exc)
+
+    async def reconcile_channels(self) -> int:
+        """L2 扩展到普通文字频道：按 channels.last_msg_id 补漏。
+
+        以前只对账帖子，文字频道完全依赖事件流——断连期间的消息永远补不回来。
+        """
+        filled = 0
+        for guild in self.bot.guilds:
+            for channel in guild.text_channels:
+                if not self.allows(channel):
+                    continue
+                try:
+                    filled += await self.sync_text_channel(channel)
+                except Exception:                      # noqa: BLE001
+                    log.exception("频道 %s 对账异常", channel.id)
+        return filled
+
+    async def sync_text_channel(self, channel: discord.TextChannel) -> int:
+        cursor = self.db.channel_last_msg_id(str(channel.id))
+        kwargs: dict = {"oldest_first": True, "limit": None}
+        if cursor:
+            kwargs["after"] = discord.Object(id=int(cursor))
+
+        written = 0
+        try:
+            async for msg in channel.history(**kwargs):
+                self.store_message(msg)
+                cursor = str(msg.id)
+                written += 1
+                if written % 200 == 0:
+                    await asyncio.sleep(PAGE_PAUSE)
+                if written >= MAX_CHANNEL_FETCH:
+                    log.warning(
+                        "频道 %s 单次对账达到上限 %s，游标停在 %s（下一轮续翻）",
+                        channel.id, MAX_CHANNEL_FETCH, cursor,
+                    )
+                    break
+        except (discord.Forbidden, discord.NotFound, discord.HTTPException) as exc:
+            log.warning("频道 %s 对账失败：%s", channel.id, exc)
+
+        if written or cursor:
+            self.db.touch_channel(str(channel.id), last_msg_id=cursor,
+                                  last_sync_ts=time.time())
+        if written:
+            log.info("补齐频道 %s：%s 条", channel.id, written)
+        return written
 
     async def reconcile_thread(self, thread: discord.Thread) -> None:
         stored = self.db.thread_last_msg_id(str(thread.id))
@@ -247,22 +317,30 @@ class Collector(commands.Cog):
             kwargs["after"] = discord.Object(id=int(after_id))
 
         written = 0
+        cursor: str | None = after_id        # 只跟随真正落库的消息
         try:
             async for msg in thread.history(**kwargs):
                 self.store_message(msg)
+                cursor = str(msg.id)
                 written += 1
                 if written % 200 == 0:
                     await asyncio.sleep(PAGE_PAUSE)
                 if written >= MAX_THREAD_FETCH:
-                    log.warning("帖子 %s 单次同步达到上限 %s，暂停", thread.id, MAX_THREAD_FETCH)
+                    log.warning(
+                        "帖子 %s 单次同步达到上限 %s，游标停在 %s（下一轮续翻）",
+                        thread.id, MAX_THREAD_FETCH, cursor,
+                    )
                     break
         except (discord.Forbidden, discord.NotFound, discord.HTTPException) as exc:
             log.warning("帖子 %s 同步失败：%s", thread.id, exc)
+            if cursor:
+                self.db.touch_thread(str(thread.id), last_msg_id=cursor,
+                                     last_activity_ts=time.time())
             return written
 
         self.db.touch_thread(
             str(thread.id),
-            last_msg_id=str(thread.last_message_id) if thread.last_message_id else None,
+            last_msg_id=cursor,
             message_count=getattr(thread, "message_count", None),
             last_activity_ts=time.time(),
         )
@@ -274,8 +352,9 @@ class Collector(commands.Cog):
     async def backfill_channel(
         self, channel: discord.TextChannel | discord.ForumChannel, days: int = 0
     ) -> dict[str, int]:
-        """扫描一个论坛/文本频道下的帖子（含归档）。"""
+        """扫描一个频道：普通消息历史 + 其下所有帖子（含归档）。"""
         stat = {"threads": 0, "messages": 0}
+        days = days or self.scope.backfill_days
         cutoff = time.time() - days * 86400 if days else 0
 
         threads: list[discord.Thread] = list(getattr(channel, "threads", []))
@@ -294,10 +373,41 @@ class Collector(commands.Cog):
             stat["threads"] += 1
             stat["messages"] += await self.sync_thread(th)
 
+        if isinstance(channel, discord.TextChannel):
+            stat["messages"] += await self.backfill_text(channel, cutoff)
+
         return stat
 
+    async def backfill_text(self, channel: discord.TextChannel, cutoff: float) -> int:
+        """回填普通文字频道自己的历史。"""
+        written = 0
+        cursor = self.db.channel_last_msg_id(str(channel.id))
+        kwargs: dict = {"oldest_first": True, "limit": None}
+        if cursor and not cutoff:
+            kwargs["after"] = discord.Object(id=int(cursor))
+
+        try:
+            async for msg in channel.history(**kwargs):
+                if cutoff and msg.created_at.timestamp() < cutoff:
+                    continue
+                self.store_message(msg)
+                cursor = str(msg.id)
+                written += 1
+                if written % 200 == 0:
+                    await asyncio.sleep(PAGE_PAUSE)
+                if written >= MAX_CHANNEL_FETCH:
+                    log.warning("频道 %s 回填达到上限 %s，剩余留给下次", channel.id, MAX_CHANNEL_FETCH)
+                    break
+        except (discord.Forbidden, discord.NotFound, discord.HTTPException) as exc:
+            log.warning("频道 %s 回填失败：%s", channel.id, exc)
+
+        if cursor:
+            self.db.touch_channel(str(channel.id), last_msg_id=cursor,
+                                  last_sync_ts=time.time())
+        return written
+
     # ---------------------------------------------------------------- 命令
-    @commands.hybrid_command(name="backfill", description="回填某个频道的历史（管理员）")
+    @commands.hybrid_command(name="backfill", description="回填某个频道的历史（所有者）")
     @owner_only()
     async def backfill(
         self,
@@ -305,6 +415,12 @@ class Collector(commands.Cog):
         channel: discord.TextChannel,
         days: int = 0,
     ) -> None:
+        if not self.scope.backfill_enabled:
+            await ctx.reply(
+                "config/scope.yaml 里 `backfill.enabled=false`，回填已关闭。",
+                ephemeral=True,
+            )
+            return
         await ctx.defer(ephemeral=True)
         stat = await self.backfill_channel(channel, days)
         await ctx.reply(
@@ -313,7 +429,7 @@ class Collector(commands.Cog):
             ephemeral=True,
         )
 
-    @commands.hybrid_command(name="reconcile", description="立即执行一次增量对账（管理员）")
+    @commands.hybrid_command(name="reconcile", description="立即执行一次增量对账（所有者）")
     @owner_only()
     async def reconcile_cmd(self, ctx: commands.Context) -> None:
         await ctx.defer(ephemeral=True)

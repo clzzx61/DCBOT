@@ -9,6 +9,7 @@ import discord
 from discord.ext import commands
 
 from ..classify import classify
+from ..notify import notify_owner
 
 log = logging.getLogger(__name__)
 
@@ -44,6 +45,11 @@ class Alerts(commands.Cog):
         bucket = int(message.created_at.timestamp() // self.cooldown)
         return f"{kind}:{message.channel.id}:{message.author.id}:{bucket}"
 
+    def _label(self, channel) -> str:
+        thread_id = str(channel.id) if isinstance(channel, discord.Thread) else None
+        parent = getattr(channel, "parent_id", None) or channel.id
+        return self.db.label_for(str(parent), thread_id)
+
     # ---------------------------------------------------------------- 事件
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
@@ -70,32 +76,10 @@ class Alerts(commands.Cog):
         preview = (message.content or "")[:500]
         body = (
             f"**{label}**\n"
-            f"{self.db.label_for(str(getattr(message.channel, 'parent_id', None) or message.channel.id), None)}"
-            f" · {message.author}\n> {preview}\n{message.jump_url}"
+            f"{self._label(message.channel)} · {message.author}\n"
+            f"> {preview}\n{message.jump_url}"
         )
         self.db.add_alert(fp, kind, str(message.channel.id), body)
 
-        if await self._notify(body):
+        if await notify_owner(self.bot, self.cfg, body):
             log.info("推送 %s 于频道 %s", kind, message.channel.id)
-
-    async def _notify(self, body: str) -> bool:
-        # 优先私信，失败则落到指定频道
-        if self.cfg.owner_id:
-            try:
-                user = self.bot.get_user(self.cfg.owner_id) or await self.bot.fetch_user(
-                    self.cfg.owner_id
-                )
-                await user.send(body)
-                return True
-            except (discord.Forbidden, discord.NotFound, discord.HTTPException) as exc:
-                log.warning("私信推送失败：%s", exc)
-
-        if self.cfg.handoff_channel_id:
-            channel = self.bot.get_channel(self.cfg.handoff_channel_id)
-            if channel is not None:
-                try:
-                    await channel.send(body)
-                    return True
-                except discord.HTTPException:
-                    log.exception("频道推送失败")
-        return False

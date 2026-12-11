@@ -1,0 +1,24 @@
+[project]
+name = "dcbot"
+version = "0.2.0"
+description = "Discord 社区助理：采集 / 检索 / 答疑 / 简报"
+requires-python = ">=3.13"
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+exclude = [".venv", "vendor", "data"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
+# 中文标点与长行不当作问题
+ignore = ["E501", "RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.per-file-ignores]
+"scripts/selftest.py" = ["E402"]     # 先 sys.path 注入再 import
+"scripts/loadtest.py" = ["E402"]
+"scripts/audit_scope.py" = ["E402"]
+"scripts/ask.py" = ["E402"]
+
+[tool.ruff.format]
+quote-style = "double"

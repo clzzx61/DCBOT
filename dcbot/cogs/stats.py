@@ -1,4 +1,4 @@
-﻿"""态势与统计：!status 当前态势、!who 话题追踪、!export 转录导出。"""
+"""态势与统计：!status 当前态势、!who 话题追踪、!export 转录导出。"""
 
 from __future__ import annotations
 
@@ -11,16 +11,13 @@ from datetime import datetime, timezone
 import discord
 from discord.ext import commands
 
+from ..acl import visible_containers
 from ..checks import owner_only
-
 from ..classify import classify
+from ..timeutil import fmt as _fmt
 from ..transcript import render_html, render_markdown
 
 log = logging.getLogger(__name__)
-
-
-def _fmt(ts: float, pattern: str = "%m-%d %H:%M") -> str:
-    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime(pattern)
 
 
 class Stats(commands.Cog):
@@ -28,6 +25,10 @@ class Stats(commands.Cog):
         self.bot = bot
         self.cfg = bot.cfg
         self.db = bot.db
+        self.tz = self.cfg.timezone
+
+    def _visible(self, ctx: commands.Context) -> set[str] | None:
+        return visible_containers(ctx.guild, ctx.author, self.cfg.owner_id)
 
     # ------------------------------------------------------------------ 指标
     def _window(self, hours: int) -> tuple[float, float]:
@@ -104,7 +105,9 @@ class Stats(commands.Cog):
 
         alerts = []
         if conflicts:
-            alerts.append(f"⚠ 冲突 {len(conflicts)} 条（最近 {_fmt(conflicts[-1]['created_ts'])}）")
+            alerts.append(
+                f"⚠ 冲突 {len(conflicts)} 条（最近 {_fmt(conflicts[-1]['created_ts'], self.tz, '%m-%d %H:%M')}）"
+            )
         if posts["zero_reply"]:
             alerts.append(f"💤 24h 内 {posts['zero_reply']} 个帖子零回复")
         if questions:
@@ -124,14 +127,23 @@ class Stats(commands.Cog):
             ),
             inline=False,
         )
-        embed.set_footer(text=f"窗口 {_fmt(start)} → {_fmt(end)}")
+        embed.set_footer(
+            text=f"窗口 {_fmt(start, self.tz, '%m-%d %H:%M')} → {_fmt(end, self.tz, '%m-%d %H:%M')}"
+        )
         await ctx.reply(embed=embed, mention_author=False)
 
     # ------------------------------------------------------------------- who
     @commands.hybrid_command(name="who", description="谁在讨论这个话题：时间线与人")
     async def who(self, ctx: commands.Context, *, keyword: str) -> None:
         since = time.time() - 90 * 86400
-        hits = self.db.search_messages(keyword, 40, since_ts=since)
+        # dedupe_channels=False：统计口径不能被"每频道最多 2 条"截断
+        hits = self.db.search_messages(
+            keyword,
+            200,
+            since_ts=since,
+            allowed_channels=self._visible(ctx),
+            dedupe_channels=False,
+        )
         if not hits:
             await ctx.reply(f"没有找到提到「{keyword}」的消息。", mention_author=False)
             return
@@ -152,9 +164,9 @@ class Stats(commands.Cog):
         embed.add_field(
             name="时间线",
             value=(
-                f"最早：{_fmt(first['created_ts'])} {first['author_name']}\n"
-                f"最近：{_fmt(last['created_ts'])} {last['author_name']}\n"
-                f"共命中 {len(hits)} 条（抽样）"
+                f"最早：{_fmt(first['created_ts'], self.tz, '%m-%d %H:%M')} {first['author_name']}\n"
+                f"最近：{_fmt(last['created_ts'], self.tz, '%m-%d %H:%M')} {last['author_name']}\n"
+                f"共命中 {len(hits)} 条"
             ),
             inline=False,
         )
@@ -169,7 +181,8 @@ class Stats(commands.Cog):
             inline=False,
         )
         sample = "\n".join(
-            f"{_fmt(r['created_ts'])} {r['author_name']}：{(r['content'] or '')[:80]}"
+            f"{_fmt(r['created_ts'], self.tz, '%m-%d %H:%M')} {r['author_name']}："
+            f"{(r['content'] or '')[:80]}"
             for r in hits[-3:]
         )
         if sample:
@@ -177,7 +190,7 @@ class Stats(commands.Cog):
         await ctx.reply(embed=embed, mention_author=False)
 
     # ---------------------------------------------------------------- export
-    @commands.hybrid_command(name="export", description="导出频道/帖子转录（管理员）")
+    @commands.hybrid_command(name="export", description="导出频道/帖子转录（所有者）")
     @owner_only()
     async def export(
         self,
@@ -189,26 +202,31 @@ class Stats(commands.Cog):
         await ctx.defer(ephemeral=True)
         end = time.time()
         start = end - max(1, hours) * 3600
+        # DESC 取最新的 5000 条，再反转成时间正序（以前 ASC 取到的是最老的一段）
         rows = self.db.query(
             "SELECT * FROM messages WHERE channel_id=? AND created_ts>=? AND created_ts<? "
-            "ORDER BY created_ts ASC LIMIT 5000",
+            "ORDER BY created_ts DESC LIMIT 5000",
             (str(target.id), start, end),
         )
+        rows = list(reversed(rows))
         if not rows:
             await ctx.reply("这个时间窗内没有采集到消息。", ephemeral=True)
             return
         messages = [dict(r) for r in rows]
         meta = {
             "频道": f"#{target.name}",
-            "时间窗": f"{_fmt(start)} → {_fmt(end)}",
+            "时间窗": (
+                f"{_fmt(start, self.tz, '%m-%d %H:%M')} → "
+                f"{_fmt(end, self.tz, '%m-%d %H:%M')}"
+            ),
         }
         title = f"#{target.name} 转录"
         if fmt.lower() == "html":
-            body = render_html(title, messages, meta)
+            body = render_html(title, messages, meta, tz_name=self.tz)
             data = body.encode("utf-8")
             name = f"{target.name}-{int(end)}.html"
         else:
-            body = render_markdown(title, messages, meta)
+            body = render_markdown(title, messages, meta, tz_name=self.tz)
             data = body.encode("utf-8")
             name = f"{target.name}-{int(end)}.md"
         await ctx.reply(

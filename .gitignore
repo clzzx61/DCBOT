@@ -7,3 +7,8 @@ vendor/
 *.db
 *.db-wal
 *.db-shm
+knowledge/_raw/
+_run.*
+dcbot-*/
+dcbot-load-*/
+.ruff_cache/

@@ -1,4 +1,4 @@
-"""离线自检：不连 Discord、不调模型，验证存储 / 范围 / 检索链路。
+"""离线自检：不连 Discord、不调模型，验证存储 / 范围 / 检索 / 判定链路。
 
 用法： .venv\\Scripts\\python.exe scripts\\selftest.py
 """
@@ -94,7 +94,9 @@ def main() -> int:
         content="安装包下不下来，提示 403", created_ts=now - 50,
     )
     check("对账游标可读", db.thread_last_msg_id("200") == "2")
-    check("首楼标记", db.thread_has_starter("200") is True)
+    check("只有游标不算有首楼", db.thread_has_starter("200") is False)
+    db.set_starter("200", "这是首楼正文")
+    check("写入首楼后可判定", db.thread_has_starter("200") is True)
     check("帖子消息计数", db.count_thread_messages("200") == 1)
 
     rows = db.messages_between(now - 200, now + 1)
@@ -137,6 +139,13 @@ def main() -> int:
         ("那就按 B 方案定了", "decision"),
         ("看这个 https://example.com", "resource"),
         ("今天天气不错", "chat"),
+        # 回归：ASCII 冲突词必须带词边界
+        ("USB 口坏了怎么办", "question"),
+        ("adsb 信号", "chat"),
+        # 回归：提问优先于决策
+        ("这个好了吗", "question"),
+        ("已经解决了", "decision"),
+        ("sb", "conflict"),
     ]
     for text, want in cases:
         got = classify(text)
@@ -173,22 +182,10 @@ def main() -> int:
     check("html 结构完整", htm.startswith("<!doctype html>") and "</html>" in htm)
     escaped = render_html("t", [{"author_name": "x", "content": "a<b"}])
     check("html 转义", "a&lt;b" in escaped and "a<b" not in escaped)
-
-    # -------------------------------------------------------------- 问答沉淀
-    print("[11] 问答沉淀流水线")
-    qid = db.add_qa_pending(
-        "许可证过期怎么续", "在用户中心重新购买即可", "1. 登录\n2. 购买", "", "测试来源", 0.9
-    )
-    check("写入待审", qid > 0)
-    pending = db.list_qa_pending(5)
-    check("待审可列出", any(r["id"] == qid for r in pending))
-    check("审核通过", db.approve_qa(qid) is True)
-    check("已入库可检索", len(db.search_qa("许可证过期")) >= 1)
-    db.reject_qa(qid)
-    check("驳回后不在待审", not any(r["id"] == qid for r in db.list_qa_pending(5)))
+    check("本地时区渲染", "08:00" in render_markdown("t", [{"content": "x", "created_ts": 1.0}]))
 
     # ---------------------------------------------------------------- 聚合
-    print("[12] 统计聚合")
+    print("[11] 统计聚合")
     hot = db.top_threads(now - 3600, now + 60, 5)
     check("热帖榜", isinstance(hot, list))
     check("独立作者数", db.distinct_authors(now - 3600, now + 60) >= 1)
@@ -198,6 +195,90 @@ def main() -> int:
     rstats = db.thread_reply_stats(["200"])
     check("帖子回复统计", rstats["200"]["replies"] == 1)
 
+    # ------------------------------------------------------------ 修复回归
+    print("[12] 修复回归")
+    check("WAL 已开启", db.query("PRAGMA journal_mode")[0][0].lower() == "wal")
+
+    # 重放消息不能清掉 edited_ts
+    db.add_message(
+        mid="77", guild_id="1", channel_id="100", thread_id=None, author_id="9",
+        author_name="alice", is_bot=False, content="先写一版", created_ts=now - 10,
+    )
+    db.edit_message("77", "改过了", now - 5)
+    db.add_message(
+        mid="77", guild_id="1", channel_id="100", thread_id=None, author_id="9",
+        author_name="alice", is_bot=False, content="对账重放", created_ts=now - 10,
+    )
+    edited = db.query("SELECT edited_ts FROM messages WHERE id='77'")[0]["edited_ts"]
+    check("重放不清 edited_ts", edited is not None, str(edited))
+
+    # 时间窗超限时保留最近的
+    base = now + 100
+    for i in range(5):
+        db.add_message(
+            mid=str(300 + i), guild_id="1", channel_id="700", thread_id=None,
+            author_id="9", author_name="bob", is_bot=False,
+            content=f"第{i}条", created_ts=base + i,
+        )
+    picked = db.messages_between(base - 1, base + 100, limit=3)
+    check("超限保留最新三条", [r["content"] for r in picked] == ["第2条", "第3条", "第4条"],
+          str([r["content"] for r in picked]))
+    oldest = db.messages_between(base - 1, base + 100, limit=3, newest_first=False)
+    check("newest_first=False 仍可取最老", [r["content"] for r in oldest] == ["第0条", "第1条", "第2条"],
+          str([r["content"] for r in oldest]))
+    with_bots_rows = db.messages_between(base - 1, base + 100, limit=3, include_bots=True)
+    check("include_bots=True 不拼错 SQL", len(with_bots_rows) == 3, str(len(with_bots_rows)))
+
+    # 机器人消息默认不进检索
+    db.add_message(
+        mid="900", guild_id="1", channel_id="100", thread_id=None, author_id="7",
+        author_name="Bot", is_bot=True, content="ZHXQ 机器人自己的历史回答",
+        created_ts=now - 3,
+    )
+    db.add_message(
+        mid="901", guild_id="1", channel_id="100", thread_id=None, author_id="9",
+        author_name="alice", is_bot=False, content="ZHXQ 人类提问", created_ts=now - 2,
+    )
+    bot_hits = db.search_messages("ZHXQ", 10)
+    check("检索默认排除机器人", [r["id"] for r in bot_hits] == ["901"],
+          str([r["id"] for r in bot_hits]))
+    with_bots = db.search_messages("ZHXQ", 10, include_bots=True)
+    check("显式开关可取机器人消息", len(with_bots) == 2)
+
+    # 可见性过滤
+    check("无权频道返回空", db.search_messages("ZHXQ", 10, allowed_channels={"other"}) == [])
+    check("有权频道正常返回",
+          len(db.search_messages("ZHXQ", 10, allowed_channels={"100"})) == 1)
+
+    # 私有帖不进公共检索
+    db.upsert_thread("800", "1", "100", "私密帖", None, now - 10, False, None,
+                     is_private=True)
+    db.add_message(
+        mid="801", guild_id="1", channel_id="100", thread_id="800", author_id="9",
+        author_name="alice", is_bot=False, content="ZHXQ 私密内容", created_ts=now - 1,
+    )
+    pub = [r["id"] for r in db.search_messages("ZHXQ", 10)]
+    check("私有帖不进公共检索", "801" not in pub, str(pub))
+
+    # 覆盖率判据（附录 A 校准表）
+    from dcbot.relevance import answerable
+    from dcbot.timeutil import fmt as tfmt
+
+    good = ["八达通怎么领150", "SoSIM 保号", "LemFi 邀请奖励", "Roam Control 怎么装"]
+    bad = ["我想买台新电脑", "显卡驱动怎么装", "今天天气怎么样", "量子纠缠的哲学意义"]
+    for question in good:
+        texts = [r["body"] for r in db.search_kb(question, 3)]
+        got, cov = answerable(question, texts)
+        check(f"应回答『{question}』", got, f"cov={cov:.2f}")
+    for question in bad:
+        texts = [r["body"] for r in db.search_kb(question, 3)]
+        got, cov = answerable(question, texts)
+        check(f"应兜底『{question}』", not got, f"cov={cov:.2f}")
+
+    check("时区格式化", tfmt(1, "Asia/Shanghai") == "1970-01-01 08:00",
+          tfmt(1, "Asia/Shanghai"))
+
+    # ---------------------------------------------------------------- 清理
     db.close()
     shutil.rmtree(tmp, ignore_errors=True)
     print()

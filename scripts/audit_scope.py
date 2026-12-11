@@ -1,12 +1,11 @@
 """审计采集范围：逐频道判定是否在采集范围内，并列出已落库的数据量。
 
 用法：
-    .venv\\Scripts\\python scripts\\audit_scope.py
+    .venv\\Scripts\\python.exe scripts\\audit_scope.py
 """
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 
@@ -18,6 +17,7 @@ if hasattr(sys.stdout, "reconfigure"):
 from dcbot.config import Config
 from dcbot.db import Database
 from dcbot.scope import Scope
+from dcbot.timeutil import fmt
 
 KIND = {
     "text": "文字",
@@ -47,9 +47,7 @@ def main() -> int:
     print(f"  论坛首楼: {'采' if scope.include_starter_message else '不采'}")
     print()
 
-    channels = db.query("SELECT * FROM channels ORDER BY name")
-    cats = {r["id"]: r["name"] for r in channels if r["kind"] == "category"}
-
+    channels = db.query("SELECT * FROM channels ORDER BY category_id, name")
     counts = {
         r["channel_id"]: r["c"]
         for r in db.query("SELECT channel_id, COUNT(*) c FROM messages GROUP BY channel_id")
@@ -62,30 +60,34 @@ def main() -> int:
     print("=" * 78)
     print("逐频道判定")
     print("=" * 78)
-    cur_cat = None
+    cur_cat: str | None = None
     for row in channels:
-        kind = row["kind"]
-        if kind == "category":
-            cur_cat = row["name"]
-            print(f"\n📁 {row['name']}")
+        if row["kind"] == "category":
             continue
-        cat_id = int(row["id"]) if False else None
-        # 从库里的分类归属反查：channels 表没存 parent，用 category 判定走 ID 集合
+        cat = row["category_id"]
+        if cat != cur_cat:
+            cur_cat = cat
+            cat_name = "-"
+            if cat:
+                name_row = db.query("SELECT name FROM channels WHERE id=?", (cat,))
+                cat_name = name_row[0]["name"] if name_row else cat
+            print(f"\n📁 {cat_name}")
+
         allowed = scope.allows(
             channel_id=int(row["id"]),
             guild_id=int(row["guild_id"]) if row["guild_id"] else None,
-            category_id=None,
+            category_id=int(row["category_id"]) if row["category_id"] else None,
         )
         mark = "✅ 采集" if allowed else "⛔ 跳过"
         extra = ""
-        if kind == "voice":
+        if row["kind"] == "voice":
             extra = "（语音频道，不产生消息）"
         elif not allowed:
             extra = "（在 exclude 名单里）"
         n = counts.get(row["id"], 0)
         t = thread_counts.get(row["id"], 0)
         print(
-            f"   {mark}  #{row['name']:<26} {KIND.get(kind, kind):<5}"
+            f"   {mark}  #{row['name']:<26} {KIND.get(row['kind'], row['kind']):<5}"
             f" 消息 {n:<5} 帖子 {t:<4} {extra}"
         )
 
@@ -103,9 +105,7 @@ def main() -> int:
         "SELECT author_name, content, created_ts, channel_id FROM messages "
         "ORDER BY created_ts DESC LIMIT 5"
     ):
-        import datetime
-
-        ts = datetime.datetime.fromtimestamp(r["created_ts"]).strftime("%m-%d %H:%M")
+        ts = fmt(r["created_ts"], cfg.timezone, "%m-%d %H:%M")
         label = db.label_for(r["channel_id"])
         body = (r["content"] or "").replace("\n", " ")[:50]
         print(f"    {ts} {label} {r['author_name']}: {body}")

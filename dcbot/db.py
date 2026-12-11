@@ -1,7 +1,7 @@
 """SQLite 存储层：消息归档 + 知识库分块 + 简报记录。
 
 设计要点：
-- messages / kb_docs 存正文，配套 FTS5(trigram) 虚表做检索，中文可召回。
+- messages / kb_docs 存正文，配套 FTS5(bigram + unicode61) 虚表做检索，中文可召回。
 - created_ts 用 epoch 浮点存储，范围查询不依赖字符串比较。
 """
 
@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+import time
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
@@ -28,7 +29,11 @@ CREATE TABLE IF NOT EXISTS channels(
     name TEXT,
     kind TEXT,
     topic TEXT,
-    is_forum INTEGER DEFAULT 0
+    is_forum INTEGER DEFAULT 0,
+    parent_id TEXT,
+    category_id TEXT,
+    last_msg_id TEXT,
+    last_sync_ts REAL
 );
 
 CREATE TABLE IF NOT EXISTS threads(
@@ -43,7 +48,8 @@ CREATE TABLE IF NOT EXISTS threads(
     starter_text TEXT,
     message_count INTEGER DEFAULT 0,
     last_msg_id TEXT,
-    last_activity_ts REAL
+    last_activity_ts REAL,
+    is_private INTEGER DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS messages(
@@ -97,33 +103,6 @@ CREATE TABLE IF NOT EXISTS conversations(
     updated REAL NOT NULL
 );
 
--- 待审核问答（知识库沉淀流水线）
-CREATE TABLE IF NOT EXISTS qa_pending(
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    question TEXT NOT NULL,
-    answer TEXT NOT NULL,
-    steps TEXT,
-    caveats TEXT,
-    sources TEXT,
-    confidence REAL DEFAULT 0,
-    status TEXT DEFAULT 'pending',
-    created_ts REAL
-);
-
--- 已入库问答
-CREATE TABLE IF NOT EXISTS qa_approved(
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    question TEXT NOT NULL,
-    answer TEXT NOT NULL,
-    steps TEXT,
-    caveats TEXT,
-    sources TEXT,
-    verified_ts REAL
-);
-CREATE VIRTUAL TABLE IF NOT EXISTS qa_fts USING fts5(
-    question, answer, qa_id UNINDEXED, tokenize='unicode61'
-);
-
 -- 推送记录（去重与冷却）
 CREATE TABLE IF NOT EXISTS alerts(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -142,14 +121,37 @@ class Database:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
-        self.conn = sqlite3.connect(str(self.path), check_same_thread=False)
+        self.conn = sqlite3.connect(str(self.path), check_same_thread=False, timeout=10.0)
         self.conn.row_factory = sqlite3.Row
         with self._lock:
+            # 并发：Bot 常驻时 scripts/*.py 也会读写同一个库
+            self.conn.execute("PRAGMA journal_mode=WAL")
+            self.conn.execute("PRAGMA synchronous=NORMAL")
+            self.conn.execute("PRAGMA busy_timeout=10000")
             self.conn.executescript(SCHEMA)
+            self._migrate()
             # 清理历史遗留表（早期版本创建、现已废弃）
-            for legacy in ("ticket_messages", "tickets"):
+            for legacy in ("ticket_messages", "tickets",
+                           "qa_pending", "qa_approved", "qa_fts"):
                 self.conn.execute(f"DROP TABLE IF EXISTS {legacy}")
             self.conn.commit()
+
+    def _migrate(self) -> None:
+        """幂等补列：老库原地升级，不重建表。"""
+        wanted = {
+            "threads": (("is_private", "INTEGER DEFAULT 0"),),
+            "channels": (
+                ("parent_id", "TEXT"),
+                ("category_id", "TEXT"),
+                ("last_msg_id", "TEXT"),
+                ("last_sync_ts", "REAL"),
+            ),
+        }
+        for table, columns in wanted.items():
+            have = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
+            for name, ddl in columns:
+                if name not in have:
+                    self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
 
     # ------------------------------------------------------------------ 元信息
     def upsert_guild(self, guild_id: str, name: str, joined_ts: float | None = None) -> None:
@@ -169,15 +171,40 @@ class Database:
         kind: str,
         topic: str | None = None,
         is_forum: bool = False,
+        parent_id: str | None = None,
+        category_id: str | None = None,
     ) -> None:
-        with self._lock:
+        with self._lock, self.conn:
             self.conn.execute(
-                "INSERT INTO channels(id,guild_id,name,kind,topic,is_forum) VALUES(?,?,?,?,?,?) "
+                "INSERT INTO channels(id,guild_id,name,kind,topic,is_forum,parent_id,category_id) "
+                "VALUES(?,?,?,?,?,?,?,?) "
                 "ON CONFLICT(id) DO UPDATE SET name=excluded.name, kind=excluded.kind, "
-                "topic=excluded.topic, is_forum=excluded.is_forum",
-                (channel_id, guild_id, name, kind, topic, int(is_forum)),
+                "topic=excluded.topic, is_forum=excluded.is_forum, "
+                "parent_id=COALESCE(excluded.parent_id, channels.parent_id), "
+                "category_id=COALESCE(excluded.category_id, channels.category_id)",
+                (channel_id, guild_id, name, kind, topic, int(is_forum),
+                 parent_id, category_id),
             )
-            self.conn.commit()
+
+    def channel_last_msg_id(self, channel_id: str) -> str | None:
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT last_msg_id FROM channels WHERE id=?", (channel_id,)
+            ).fetchone()
+        return row["last_msg_id"] if row and row["last_msg_id"] else None
+
+    def touch_channel(
+        self,
+        channel_id: str,
+        last_msg_id: str | None = None,
+        last_sync_ts: float | None = None,
+    ) -> None:
+        with self._lock, self.conn:
+            self.conn.execute(
+                "UPDATE channels SET last_msg_id=COALESCE(?, last_msg_id), "
+                "last_sync_ts=COALESCE(?, last_sync_ts) WHERE id=?",
+                (last_msg_id, last_sync_ts, channel_id),
+            )
 
     def upsert_thread(
         self,
@@ -193,24 +220,26 @@ class Database:
         message_count: int | None = None,
         last_msg_id: str | None = None,
         last_activity_ts: float | None = None,
+        is_private: bool = False,
     ) -> None:
-        with self._lock:
+        with self._lock, self.conn:
             self.conn.execute(
                 "INSERT INTO threads(id,guild_id,parent_id,name,owner_id,created_ts,archived,tags,"
-                "starter_text,message_count,last_msg_id,last_activity_ts) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
+                "starter_text,message_count,last_msg_id,last_activity_ts,is_private) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
                 "name=excluded.name, archived=excluded.archived, tags=excluded.tags, "
                 "starter_text=COALESCE(excluded.starter_text, threads.starter_text), "
                 "message_count=COALESCE(excluded.message_count, threads.message_count), "
                 "last_msg_id=COALESCE(excluded.last_msg_id, threads.last_msg_id), "
-                "last_activity_ts=COALESCE(excluded.last_activity_ts, threads.last_activity_ts)",
+                "last_activity_ts=COALESCE(excluded.last_activity_ts, threads.last_activity_ts), "
+                "is_private=excluded.is_private",
                 (
                     thread_id, guild_id, parent_id, name, owner_id, created_ts, int(archived),
                     json.dumps(list(tags or []), ensure_ascii=False),
                     starter_text, message_count, last_msg_id, last_activity_ts,
+                    int(is_private),
                 ),
             )
-            self.conn.commit()
 
     # ---------------------------------------------------------------- 帖子辅助
     def thread_last_msg_id(self, thread_id: str) -> str | None:
@@ -221,18 +250,22 @@ class Database:
         return row["last_msg_id"] if row and row["last_msg_id"] else None
 
     def thread_has_starter(self, thread_id: str) -> bool:
+        """只看 starter_text。
+
+        以前把 last_msg_id 也当作"有首楼"，结果任何被对账过评论的帖子都会被
+        判成"已有首楼"，ensure_starter 直接 return，首楼永远补不上。
+        """
         with self._lock:
             row = self.conn.execute(
-                "SELECT starter_text, last_msg_id FROM threads WHERE id=?", (thread_id,)
+                "SELECT starter_text FROM threads WHERE id=?", (thread_id,)
             ).fetchone()
-        return bool(row and (row["starter_text"] or row["last_msg_id"]))
+        return bool(row and row["starter_text"])
 
     def set_starter(self, thread_id: str, text: str) -> None:
-        with self._lock:
+        with self._lock, self.conn:
             self.conn.execute(
                 "UPDATE threads SET starter_text=? WHERE id=?", (text[:4000], thread_id)
             )
-            self.conn.commit()
 
     def touch_thread(
         self,
@@ -241,7 +274,7 @@ class Database:
         message_count: int | None = None,
         last_activity_ts: float | None = None,
     ) -> None:
-        with self._lock:
+        with self._lock, self.conn:
             self.conn.execute(
                 "UPDATE threads SET "
                 "last_msg_id=COALESCE(?, last_msg_id), "
@@ -250,12 +283,10 @@ class Database:
                 "WHERE id=?",
                 (last_msg_id, message_count, last_activity_ts, thread_id),
             )
-            self.conn.commit()
 
     def mark_deleted(self, mid: str, ts: float) -> None:
-        with self._lock:
+        with self._lock, self.conn:
             self.conn.execute("UPDATE messages SET deleted_ts=? WHERE id=?", (ts, mid))
-            self.conn.commit()
 
     def count_thread_messages(self, thread_id: str) -> int:
         with self._lock:
@@ -282,12 +313,14 @@ class Database:
         jump_url: str | None = None,
     ) -> None:
         body = clean(content)[:8000]
-        with self._lock:
+        # 一个事务：正文与 FTS 索引要么都写进去，要么都不写
+        with self._lock, self.conn:
             self.conn.execute(
                 "INSERT INTO messages(id,guild_id,channel_id,thread_id,author_id,author_name,"
                 "is_bot,content,created_ts,edited_ts,attachments,reference_id,jump_url) "
                 "VALUES(?,?,?,?,?,?,?,?,?,NULL,?,?,?) ON CONFLICT(id) DO UPDATE SET "
-                "content=excluded.content, edited_ts=excluded.edited_ts, "
+                "content=excluded.content, "
+                "edited_ts=COALESCE(excluded.edited_ts, messages.edited_ts), "
                 "attachments=excluded.attachments",
                 (mid, guild_id, channel_id, thread_id, author_id, author_name, int(is_bot),
                  body, created_ts,
@@ -299,11 +332,10 @@ class Database:
                 self.conn.execute(
                     "INSERT INTO messages_fts(content, msg_id) VALUES(?,?)", (tokenize_cjk(body), mid)
                 )
-            self.conn.commit()
 
     def edit_message(self, mid: str, content: str, edited_ts: float) -> None:
         body = clean(content)[:8000]
-        with self._lock:
+        with self._lock, self.conn:
             self.conn.execute(
                 "UPDATE messages SET content=?, edited_ts=? WHERE id=?", (body, edited_ts, mid)
             )
@@ -312,13 +344,11 @@ class Database:
                 self.conn.execute(
                     "INSERT INTO messages_fts(content, msg_id) VALUES(?,?)", (tokenize_cjk(body), mid)
                 )
-            self.conn.commit()
 
     def delete_message(self, mid: str) -> None:
-        with self._lock:
+        with self._lock, self.conn:
             self.conn.execute("DELETE FROM messages WHERE id=?", (mid,))
             self.conn.execute("DELETE FROM messages_fts WHERE msg_id=?", (mid,))
-            self.conn.commit()
 
     def messages_between(
         self,
@@ -326,15 +356,26 @@ class Database:
         end_ts: float,
         limit: int = 20000,
         include_bots: bool = False,
+        *,
+        newest_first: bool = True,
     ) -> list[sqlite3.Row]:
-        clause = "" if include_bots else " AND is_bot=0 "
+        """时间窗内的消息。
+
+        newest_first=True（默认）：超限时保留**最近**的 limit 条。内部按
+        created_ts DESC 取数后反转，返回仍是时间正序。
+        以前固定 ASC + LIMIT，超限时丢掉的恰恰是最新数据，导致日报把
+        "昨天上午"当成"今天"来总结。
+        """
+        clause = "" if include_bots else " AND is_bot=0"
+        order = "DESC" if newest_first else "ASC"
         with self._lock:
-            return self.conn.execute(
+            rows = self.conn.execute(
                 "SELECT * FROM messages WHERE created_ts>=? AND created_ts<?"
                 + clause
-                + "ORDER BY created_ts ASC LIMIT ?",
+                + f" ORDER BY created_ts {order} LIMIT ?",
                 (start_ts, end_ts, limit),
             ).fetchall()
+        return list(reversed(rows)) if newest_first else list(rows)
 
     def recent_messages(
         self,
@@ -358,26 +399,62 @@ class Database:
         return list(reversed(rows))
 
     def search_messages(
-        self, query: str, limit: int = 5, since_ts: float | None = None
+        self,
+        query: str,
+        limit: int = 5,
+        since_ts: float | None = None,
+        *,
+        include_bots: bool = False,
+        allowed_channels: set[str] | None = None,
+        include_private_threads: bool = False,
+        dedupe_channels: bool = True,
     ) -> list[sqlite3.Row]:
+        """全文检索消息。
+
+        include_bots           — 默认排除机器人自己的话，否则答疑会把上一轮
+                                 回答当证据引回来（自我引用）。
+        allowed_channels       — None 表示不过滤；空集合表示一处都无权查看。
+        include_private_threads — 私有帖默认不参与公共检索。
+        dedupe_channels        — 同一容器最多 2 条（避免淹没）；做统计时必须关掉。
+        """
         match = fts_query(query)
         if not match:
             return []
-        sql = (
-            "SELECT m.* FROM messages_fts f JOIN messages m ON m.id=f.msg_id "
+
+        sql = [
+            "SELECT m.* FROM messages_fts f "
+            "JOIN messages m ON m.id=f.msg_id "
+            "LEFT JOIN threads t ON t.id=m.thread_id "
             "WHERE messages_fts MATCH ?"
-        )
+        ]
         params: list[Any] = [match]
+
         if since_ts:
-            sql += " AND m.created_ts>=?"
+            sql.append("AND m.created_ts>=?")
             params.append(since_ts)
-        sql += " ORDER BY rank LIMIT ?"
-        params.append(limit * 3)
+        if not include_bots:
+            sql.append("AND m.is_bot=0")
+        if not include_private_threads:
+            sql.append("AND COALESCE(t.is_private,0)=0")
+        if allowed_channels is not None:
+            if not allowed_channels:
+                return []
+            marks = ",".join("?" * len(allowed_channels))
+            sql.append(f"AND m.channel_id IN ({marks})")
+            params.extend(sorted(allowed_channels))
+
+        sql.append("ORDER BY rank LIMIT ?")
+        params.append(limit if not dedupe_channels else limit * 3)
+
         with self._lock:
             try:
-                rows = self.conn.execute(sql, params).fetchall()
+                rows = self.conn.execute(" ".join(sql), params).fetchall()
             except sqlite3.OperationalError:
                 return []
+
+        if not dedupe_channels:
+            return list(rows[:limit])
+
         out: list[sqlite3.Row] = []
         seen_channel: dict[str, int] = {}
         for row in rows:
@@ -392,7 +469,7 @@ class Database:
 
     # ------------------------------------------------------------------ 知识库
     def replace_kb(self, docs: Iterable[dict[str, Any]]) -> int:
-        with self._lock:
+        with self._lock, self.conn:
             self.conn.execute("DELETE FROM kb_docs")
             self.conn.execute("DELETE FROM kb_fts")
             count = 0
@@ -406,7 +483,6 @@ class Database:
                     (tokenize_cjk(doc["heading"]), tokenize_cjk(doc["body"]), str(cur.lastrowid)),
                 )
                 count += 1
-            self.conn.commit()
             return count
 
     def search_kb(self, query: str, limit: int = 6) -> list[sqlite3.Row]:
@@ -432,13 +508,12 @@ class Database:
     def save_digest(
         self, created_ts: float, window_start: float, window_end: float, scope: str, body: str
     ) -> None:
-        with self._lock:
+        with self._lock, self.conn:
             self.conn.execute(
                 "INSERT INTO digests(created_ts,window_start,window_end,scope,body) "
                 "VALUES(?,?,?,?,?)",
                 (created_ts, window_start, window_end, scope, body),
             )
-            self.conn.commit()
 
     # ------------------------------------------------------------ 通用执行器
     def execute(self, sql: str, params: Sequence[Any] = ()) -> sqlite3.Cursor:
@@ -551,93 +626,30 @@ class Database:
         return bool(row and row["created_ts"] >= cooldown_ts)
 
     def add_alert(self, fingerprint: str, kind: str, channel_id: str | None, body: str) -> None:
-        import time as _t
-
-        with self._lock:
+        with self._lock, self.conn:
             self.conn.execute(
                 "INSERT INTO alerts(fingerprint,kind,channel_id,body,created_ts) "
                 "VALUES(?,?,?,?,?) ON CONFLICT(fingerprint) DO UPDATE SET "
                 "created_ts=excluded.created_ts, body=excluded.body",
-                (fingerprint, kind, channel_id, body, _t.time()),
+                (fingerprint, kind, channel_id, body, time.time()),
             )
-            self.conn.commit()
 
-    # -------------------------------------------------------------------- 问答库
-    def add_qa_pending(
-        self,
-        question: str,
-        answer: str,
-        steps: str = "",
-        caveats: str = "",
-        sources: str = "",
-        confidence: float = 0.0,
-    ) -> int:
-        import time as _t
-
-        with self._lock:
-            cur = self.conn.execute(
-                "INSERT INTO qa_pending(question,answer,steps,caveats,sources,confidence,"
-                "status,created_ts) VALUES(?,?,?,?,?,?, 'pending', ?)",
-                (question, answer, steps, caveats, sources, confidence, _t.time()),
-            )
-            self.conn.commit()
-            return int(cur.lastrowid or 0)
-
-    def list_qa_pending(self, limit: int = 10) -> list[sqlite3.Row]:
-        with self._lock:
-            return self.conn.execute(
-                "SELECT * FROM qa_pending WHERE status='pending' ORDER BY confidence DESC, id ASC "
-                "LIMIT ?",
-                (limit,),
-            ).fetchall()
-
-    def approve_qa(self, qa_id: int) -> bool:
-        import time as _t
-
-        with self._lock:
-            row = self.conn.execute("SELECT * FROM qa_pending WHERE id=?", (qa_id,)).fetchone()
-            if not row:
-                return False
-            cur = self.conn.execute(
-                "INSERT INTO qa_approved(question,answer,steps,caveats,sources,verified_ts) "
-                "VALUES(?,?,?,?,?,?)",
-                (row["question"], row["answer"], row["steps"], row["caveats"],
-                 row["sources"], _t.time()),
-            )
-            new_id = str(cur.lastrowid)
-            self.conn.execute(
-                "INSERT INTO qa_fts(question, answer, qa_id) VALUES(?,?,?)",
-                (tokenize_cjk(row["question"]), tokenize_cjk(row["answer"]), new_id),
-            )
-            self.conn.execute("UPDATE qa_pending SET status='approved' WHERE id=?", (qa_id,))
-            self.conn.commit()
-            return True
-
-    def reject_qa(self, qa_id: int) -> None:
-        with self._lock:
-            self.conn.execute("UPDATE qa_pending SET status='rejected' WHERE id=?", (qa_id,))
-            self.conn.commit()
-
-    def search_qa(self, query: str, limit: int = 4) -> list[sqlite3.Row]:
-        match = fts_query(query)
-        if not match:
-            return []
-        with self._lock:
-            try:
-                return list(
-                    self.conn.execute(
-                        "SELECT a.* FROM qa_fts f JOIN qa_approved a ON a.id=CAST(f.qa_id AS INTEGER) "
-                        "WHERE qa_fts MATCH ? ORDER BY bm25(qa_fts, 6.0, 1.0) LIMIT ?",
-                        (match, limit),
-                    ).fetchall()
-                )
-            except sqlite3.OperationalError:
-                return []
-
-    def qa_count(self) -> int:
-        with self._lock:
-            row = self.conn.execute("SELECT COUNT(*) c FROM qa_approved").fetchone()
-        return row["c"]
+    # -------------------------------------------------------------------- 保留
+    def prune_messages(self, older_than_ts: float) -> int:
+        """删除早于给定时间的消息，并同步清掉 FTS 索引。返回删除条数。"""
+        with self._lock, self.conn:
+            ids = [
+                r["id"]
+                for r in self.conn.execute(
+                    "SELECT id FROM messages WHERE created_ts < ?", (older_than_ts,)
+                ).fetchall()
+            ]
+            for mid in ids:
+                self.conn.execute("DELETE FROM messages_fts WHERE msg_id=?", (mid,))
+            self.conn.execute("DELETE FROM messages WHERE created_ts < ?", (older_than_ts,))
+            self.conn.execute("DELETE FROM digests WHERE window_end < ?", (older_than_ts,))
+            self.conn.execute("DELETE FROM alerts WHERE created_ts < ?", (older_than_ts,))
+        return len(ids)
 
     # -------------------------------------------------------------------- 其他
     def label_for(self, channel_id: str, thread_id: str | None = None) -> str:
@@ -667,7 +679,6 @@ class Database:
                 "threads": q("SELECT COUNT(*) c FROM threads").fetchone()["c"],
                 "kb_chunks": q("SELECT COUNT(*) c FROM kb_docs").fetchone()["c"],
                 "digests": q("SELECT COUNT(*) c FROM digests").fetchone()["c"],
-                "qa": q("SELECT COUNT(*) c FROM qa_approved").fetchone()["c"],
                 "alerts": q("SELECT COUNT(*) c FROM alerts").fetchone()["c"],
             }
 

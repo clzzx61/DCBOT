@@ -1,5 +1,5 @@
 # 采集范围：分类 / 频道 / 帖子 / 标签 四级，排除优先
-# 修改后重启生效（或执行 !reconcile）
+# 改完必须重启进程（!reconcile 只对账数据，不重载本文件）
 
 mode: denylist            # denylist=全采只排（推荐）| allowlist=只采白名单
 
