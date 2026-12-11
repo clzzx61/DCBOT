@@ -83,7 +83,7 @@ class LLM:
                     await asyncio.sleep(1.5 * (attempt + 1))
 
         name = type(last_error).__name__ if last_error else "Unknown"
-        detail = str(last_error) or "（无详细信息）"
+        detail = str(last_error).strip() or repr(last_error) or "（无详细信息）"
         hint = ""
         if isinstance(last_error, LLMError) and detail.startswith("HTTP 401"):
             hint = " → API Key 无效或过期"

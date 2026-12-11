@@ -312,8 +312,25 @@ class Assistant(commands.Cog):
                     )
                     thread = created.thread
                 else:
-                    thread = await target.create_thread(name=name, auto_archive_duration=1440)
-            except (discord.Forbidden, discord.HTTPException, AttributeError) as exc:
+                    # 注意：discord.py 的 create_thread(type=None) 默认建**私密帖**，
+                    # 提问者根本看不见（12-10 的三条兜底帖就是这样废掉的）。
+                    thread = await target.create_thread(
+                        name=name,
+                        auto_archive_duration=1440,
+                        type=discord.ChannelType.public_thread,
+                    )
+            except discord.Forbidden:
+                # 没有「创建公开子区」权限：退回私密帖，并把提问者拉进去
+                try:
+                    thread = await target.create_thread(
+                        name=name, auto_archive_duration=1440
+                    )
+                    await thread.add_user(message.author)
+                    log.info("公开帖权限不足，已建私密帖并邀请提问者 %s", thread.id)
+                except (discord.Forbidden, discord.HTTPException, AttributeError) as exc:
+                    log.warning("开帖失败：%s", exc)
+                    return None
+            except (discord.HTTPException, AttributeError) as exc:
                 log.warning("开帖失败：%s", exc)
                 return None
 
@@ -353,6 +370,15 @@ class Assistant(commands.Cog):
         return url
 
     # ---------------------------------------------------------------- 发送
+    def _llm_error_text(self, exc: Exception) -> str:
+        """把模型故障转成可定位的一行提示（旧版只给 `LLMError: `，什么也看不出）。"""
+        detail = (str(exc) or repr(exc) or "（无详细信息）").strip()
+        return (
+            f"模型调用失败：`{type(exc).__name__}: {detail[:300]}`\n"
+            f"> 模型 `{self.cfg.llm_model}` · 端点 `{self.cfg.llm_base_url}`"
+            "（本机跑 `python scripts/check_llm.py` 可分层定位）"
+        )
+
     async def _send(self, message: discord.Message, text: str) -> None:
         for i, chunk in enumerate(split_text(text, 1900) or ["（空回答）"]):
             try:
@@ -412,7 +438,7 @@ class Assistant(commands.Cog):
         except Exception as exc:                          # noqa: BLE001
             log.exception("回答失败")
             failed = True
-            text = f"模型调用失败：`{type(exc).__name__}: {exc}`"
+            text = self._llm_error_text(exc)
 
         await self._send(message, text)
 
@@ -442,7 +468,7 @@ class Assistant(commands.Cog):
             )
         except Exception as exc:                          # noqa: BLE001
             log.exception("ask 失败")
-            text = f"模型调用失败：`{type(exc).__name__}: {exc}`"
+            text = self._llm_error_text(exc)
         for chunk in split_text(text, 1900):
             await ctx.send(chunk, allowed_mentions=NO_MENTIONS)
 
