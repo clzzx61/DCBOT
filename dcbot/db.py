@@ -284,6 +284,16 @@ class Database:
                 (last_msg_id, message_count, last_activity_ts, thread_id),
             )
 
+    def thread_has_escalation(self, thread_id: str) -> bool:
+        """这个帖里是否已经发过「待人工」兜底块（用于避免重复兜底）。"""
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT 1 FROM messages WHERE thread_id=? "
+                "AND content LIKE '%有条问题需要确认%' LIMIT 1",
+                (thread_id,),
+            ).fetchone()
+        return bool(row)
+
     def mark_deleted(self, mid: str, ts: float) -> None:
         with self._lock, self.conn:
             self.conn.execute("UPDATE messages SET deleted_ts=? WHERE id=?", (ts, mid))

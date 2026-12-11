@@ -80,6 +80,10 @@ class Collector(commands.Cog):
         }
 
     def store_message(self, message: discord.Message) -> None:
+        # 系统消息（建帖、加人、置顶、改名……）不是正文，入库只制造噪音：
+        # 之前「待人工 · XXX」的建帖系统消息被当成频道消息存了几条。
+        if message.type not in (discord.MessageType.default, discord.MessageType.reply):
+            return
         ch = message.channel
         is_thread = isinstance(ch, discord.Thread)
         try:

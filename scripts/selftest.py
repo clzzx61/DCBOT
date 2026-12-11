@@ -271,6 +271,15 @@ def main() -> int:
     check("exclude_ids 排除提问",
           not any(r["id"] == "950" for r in db.search_messages("ZHXQ", 10, exclude_ids={"950"})))
 
+    # 兜底块去重标记（真机实测：帖内会无限套娃）
+    check("未兜底前无兜底块", db.thread_has_escalation("200") is False)
+    db.add_message(
+        mid="210", guild_id="1", channel_id="100", thread_id="200", author_id="7",
+        author_name="Bot", is_bot=True,
+        content="人工 有条问题需要确认\n\n**提问**：测试", created_ts=now - 40,
+    )
+    check("发过兜底块后能识别", db.thread_has_escalation("200") is True)
+
     # 覆盖率判据（附录 A 校准表）
     from dcbot.relevance import answerable
     from dcbot.timeutil import fmt as tfmt

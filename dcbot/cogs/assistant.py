@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import re
 import time
@@ -290,6 +291,22 @@ class Assistant(commands.Cog):
         thread = ch if isinstance(ch, discord.Thread) else None
         target = None
 
+        if thread is not None:
+            # 已经在「待人工」帖里：兜底块只发一次，别在帖子里无限套娃。
+            # （真机实测：用户在兜底帖里连发三句，帖子被塞了 3 个兜底块）
+            if thread.name.startswith("待人工") or self.db.thread_has_escalation(
+                str(thread.id)
+            ):
+                return None
+
+        # 同一个问题在冷却窗口内只开一次帖、只通知一次
+        cooldown = max(1, self.cfg.handoff_cooldown_minutes) * 60
+        qhash = hashlib.sha1(question.strip().encode("utf-8")).hexdigest()[:12]
+        fp = f"handoff:{ch.id}:{message.author.id}:{qhash}"
+        if thread is None and self.db.alert_exists(fp, time.time() - cooldown):
+            log.info("同一问题刚开过帖，跳过重复兜底：%s", question[:40])
+            return None
+
         if thread is None:
             target = self._handoff_target(message)
             if target is None:
@@ -358,9 +375,7 @@ class Assistant(commands.Cog):
 
         url = getattr(thread, "jump_url", None)
 
-        # 通知闭环：同人同频道冷却，避免刷屏
-        fp = f"handoff:{ch.id}:{message.author.id}"
-        cooldown = max(1, self.cfg.handoff_cooldown_minutes) * 60
+        # 通知闭环：同一问题同一冷却窗口只通知一次（fp 已含问题指纹）
         if not self.db.alert_exists(fp, time.time() - cooldown):
             self.db.add_alert(fp, "handoff", str(ch.id), question[:200])
             await notify_owner(
