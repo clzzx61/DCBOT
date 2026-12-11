@@ -112,16 +112,34 @@ class Assistant(commands.Cog):
             log.warning("查询改写失败，退回原文：%s", exc)
             return question
 
-    def _retrieve(self, query: str, allowed: set[str] | None) -> dict:
-        return {
-            "kb": self.db.search_kb(query, self.cfg.kb_top_k),
-            "msgs": self.db.search_messages(
-                query,
-                self.cfg.msg_top_k,
-                since_ts=time.time() - 90 * 86400,
-                allowed_channels=allowed,
-            ),
-        }
+    def _retrieve(
+        self,
+        query: str,
+        allowed: set[str] | None,
+        exclude_ids: set[str] | None = None,
+        own: tuple[str, str] | None = None,
+    ) -> dict:
+        """召回知识库 + 历史讨论。
+
+        exclude_ids — 排除提问本身；own=(author_id, container) 时再排除提问者
+        在同一容器里的近期发言。否则"自己的提问"会被当证据，覆盖率恒为 1.0，
+        兜底永远不触发（真机实测踩到）。
+        """
+        msgs = self.db.search_messages(
+            query,
+            self.cfg.msg_top_k,
+            since_ts=time.time() - 90 * 86400,
+            allowed_channels=allowed,
+            exclude_ids=exclude_ids,
+        )
+        if own:
+            author_id, container = own
+            msgs = [
+                r for r in msgs
+                if not (str(r["author_id"]) == author_id
+                        and str(r["channel_id"]) == container)
+            ]
+        return {"kb": self.db.search_kb(query, self.cfg.kb_top_k), "msgs": msgs}
 
     def _blocks(self, hit: dict) -> tuple[str, str]:
         kb_lines: list[str] = []
@@ -182,7 +200,14 @@ class Assistant(commands.Cog):
             return catalog_text(self.db), True
 
         query = await self._rewrite(question)
-        hit = self._retrieve(query, self._visible(message))
+        ch = message.channel
+        container = str(ch.parent_id) if isinstance(ch, discord.Thread) else str(ch.id)
+        hit = self._retrieve(
+            query,
+            self._visible(message),
+            exclude_ids={str(message.id)},
+            own=(str(message.author.id), container),
+        )
         kb_block, ctx_block = self._blocks(hit)
         ok, _cov = answerable(question, self._evidence(hit), self.cfg.min_answer_coverage)
 

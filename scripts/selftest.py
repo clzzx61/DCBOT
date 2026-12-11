@@ -146,6 +146,7 @@ def main() -> int:
         ("这个好了吗", "question"),
         ("已经解决了", "decision"),
         ("sb", "conflict"),
+        ("你是煞笔嘛", "conflict"),
     ]
     for text, want in cases:
         got = classify(text)
@@ -259,6 +260,16 @@ def main() -> int:
     )
     pub = [r["id"] for r in db.search_messages("ZHXQ", 10)]
     check("私有帖不进公共检索", "801" not in pub, str(pub))
+
+    # 提问本身不能当证据（真机踩坑：自己的提问被当成证据，兜底永不触发）
+    db.add_message(
+        mid="950", guild_id="1", channel_id="100", thread_id=None, author_id="9",
+        author_name="alice", is_bot=False, content="ZHXQ 这是提问本身", created_ts=now - 0.5,
+    )
+    check("默认能检索到提问本身",
+          any(r["id"] == "950" for r in db.search_messages("ZHXQ", 10)))
+    check("exclude_ids 排除提问",
+          not any(r["id"] == "950" for r in db.search_messages("ZHXQ", 10, exclude_ids={"950"})))
 
     # 覆盖率判据（附录 A 校准表）
     from dcbot.relevance import answerable

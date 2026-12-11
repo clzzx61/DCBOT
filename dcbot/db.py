@@ -408,6 +408,7 @@ class Database:
         allowed_channels: set[str] | None = None,
         include_private_threads: bool = False,
         dedupe_channels: bool = True,
+        exclude_ids: set[str] | None = None,
     ) -> list[sqlite3.Row]:
         """全文检索消息。
 
@@ -416,6 +417,8 @@ class Database:
         allowed_channels       — None 表示不过滤；空集合表示一处都无权查看。
         include_private_threads — 私有帖默认不参与公共检索。
         dedupe_channels        — 同一容器最多 2 条（避免淹没）；做统计时必须关掉。
+        exclude_ids            — 要排除的消息 ID。答疑必须排除提问本身，
+                                 否则"自己的提问"会变成证据，覆盖率永远 1.0。
         """
         match = fts_query(query)
         if not match:
@@ -442,6 +445,10 @@ class Database:
             marks = ",".join("?" * len(allowed_channels))
             sql.append(f"AND m.channel_id IN ({marks})")
             params.extend(sorted(allowed_channels))
+        if exclude_ids:
+            marks = ",".join("?" * len(exclude_ids))
+            sql.append(f"AND m.id NOT IN ({marks})")
+            params.extend(sorted(exclude_ids))
 
         sql.append("ORDER BY rank LIMIT ?")
         params.append(limit if not dedupe_channels else limit * 3)

@@ -19,8 +19,8 @@ QUESTION = re.compile(
 )
 RESOURCE = re.compile(r"https?://\S+", re.IGNORECASE)
 CONFLICT_WORDS = (
-    "傻逼", "sb", "骗", "滚", "垃圾", "有病", "闭嘴", "别bb", "吵架",
-    "拉黑", "举报你", "假货", "跑路", "退钱",
+    "傻逼", "sb", "煞笔", "沙比", "傻b", "骗", "滚", "垃圾", "有病", "闭嘴",
+    "别bb", "吵架", "拉黑", "举报你", "假货", "跑路", "退钱",
 )
 _CONFLICT_RE = re.compile(
     "|".join(
